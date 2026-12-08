@@ -1,0 +1,729 @@
+#!/usr/bin/env python3
+"""
+app_probador.py - Interfaz No-Code Streamlit para Auditoría Cuantitativa Institucional
+Probador de Estrategias con Deflated Sharpe Ratio (DSR), Test del Mono, Análisis de Régimen y Generador Fase 4.
+Ejecución: streamlit run app_probador.py
+"""
+from typing import Any
+import sys
+import os
+from pathlib import Path
+
+def _resolve_friction_bps(*args, **kwargs) -> float:
+    for val in list(args) + list(kwargs.values()):
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return float(val)
+        if isinstance(val, str):
+            v = val.lower()
+            if "cripto" in v or "crypto" in v:
+                return 10.0
+            if "forex" in v or "divisa" in v:
+                return 2.0
+            if "indice" in v or "índice" in v or "index" in v:
+                return 3.0
+    return 5.0
+
+# Añadir src/python_modules al path para importaciones internas
+PROJECT_ROOT = Path(__file__).parent
+SRC_MODULES = PROJECT_ROOT / "src" / "python_modules"
+sys.path.insert(0, str(SRC_MODULES))
+
+import streamlit as st
+import numpy as np
+import pandas as pd
+import json
+
+from data_engine import load_market_data, DataIngestionResult
+from strategies import (
+    macro_trend_momentum,
+    cointegrated_pair_spread,
+    curve_fitted_trap,
+    random_walk_control,
+    mean_reversion_rsi2_connors,
+    custom_rule_strategy,
+)
+from torture_engine import run_institutional_audit
+from phase1_backtest_robustness import deflated_sharpe_ratio
+from phase4_deployment_generator import generate_phase4_deployment_package
+
+st.set_page_config(
+    page_title="QuantLab Institutional - Probador de Estrategias",
+    page_icon="🧪",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# --- SISTEMA DE ACCESO POR ROLES ---
+def get_secret_password(key: str, default: str) -> str:
+    try:
+        if key in st.secrets:
+            return str(st.secrets[key])
+    except Exception:
+        pass
+    if key in os.environ:
+        return str(os.environ[key])
+    return default
+
+ADMIN_PWD = get_secret_password("ADMIN_PASSWORD", "ADMIN2026")
+CLIENT_PWD = get_secret_password("CLIENT_PASSWORD", "QUANT2026")
+
+if "rol" not in st.session_state:
+    st.session_state["rol"] = None
+
+if st.session_state["rol"] is None:
+    st.title("🔐 QuantLab Institutional - Acceso Restringido")
+    st.markdown("Por favor, introduzca la contraseña de acceso (Administrador o Cliente) para ingresar al laboratorio de auditoría cuantitativa.")
+    
+    with st.form("login_form"):
+        pwd_input = st.text_input("Contraseña de Acceso", type="password")
+        submit_login = st.form_submit_button("Ingresar", type="primary")
+        
+        if submit_login:
+            if pwd_input == ADMIN_PWD:
+                st.session_state["rol"] = "admin"
+                st.success("Acceso concedido como Administrador.")
+                st.rerun()
+            elif pwd_input == CLIENT_PWD:
+                st.session_state["rol"] = "cliente"
+                st.success("Acceso concedido como Cliente.")
+                st.rerun()
+            else:
+                st.error("❌ Contraseña incorrecta. Verifique sus credenciales.")
+    st.stop()
+
+# Ocultar barra técnica si es cliente
+if st.session_state["rol"] == "cliente":
+    st.markdown(
+        """
+        <style>
+        #MainMenu {visibility: hidden;}
+        footer {visibility: hidden;}
+        [data-testid="stToolbar"] {visibility: hidden;}
+        </style>
+        """,
+        unsafe_allow_html=True
+    )
+
+# Mostrar rol activo y botón de cerrar sesión en el sidebar
+st.sidebar.markdown("---")
+st.sidebar.caption(f"👤 Rol activo: **{st.session_state['rol'].upper()}**")
+if st.sidebar.button("🚪 Cerrar Sesión", use_container_width=True):
+    st.session_state["rol"] = None
+    st.rerun()
+st.sidebar.markdown("---")
+st.sidebar.title("🧪 Configuración de Auditoría")
+
+asset_class_selection = st.sidebar.selectbox(
+    "Clase de Activo",
+    [
+        "Criptomonedas",
+        "Índices Bursátiles",
+        "Acciones / ETFs",
+        "Materias Primas (Commodities)",
+        "Divisas (Forex)",
+    ],
+    index=0,
+    help="Selecciona la clase de activo institucional."
+)
+
+timeframe = st.sidebar.selectbox(
+    "Temporalidad",
+    ["1D", "4H", "1H"],
+    index=0,
+    help="Frecuencia de las velas (UTC). Criptomonedas 24/7 usa 365 días/año; el resto 252."
+)
+
+ticker_options = [
+    "BTC-USD (Bitcoin)",
+    "ETH-USD (Ethereum)",
+    "SOL-USD (Solana)",
+    "^NDX (NAS100 / Nasdaq 100)",
+    "^GSPC (SPX500 / S&P 500)",
+    "^DJI (US30 / Dow Jones)",
+    "QQQ (Invesco QQQ Trust)",
+    "SPY (SPDR S&P 500 ETF)",
+    "NVDA (NVIDIA Corp.)",
+    "AAPL (Apple Inc.)",
+    "GC=F (Oro / XAUUSD)",
+    "CL=F (Petróleo WTI)",
+    "EURUSD=X (EUR/USD Forex)",
+    "✍️ Otro (Escribir ticker manual)",
+]
+
+selected_ticker_option = st.sidebar.selectbox(
+    "Símbolo / Ticker",
+    ticker_options,
+    index=0 if asset_class_selection == "Criptomonedas" else 7,
+    help="Selecciona un activo conocido o elige 'Otro' para introducir un ticker manual."
+)
+
+def translate_ticker_alias(raw_symbol: str) -> str:
+    if not raw_symbol:
+        return "SPY"
+    cleaned = raw_symbol.strip().upper()
+    alias_map = {
+        "NAS100": "^NDX",
+        "NASDAQ": "^NDX",
+        "SPX500": "^GSPC",
+        "SPX": "^GSPC",
+        "S&P500": "^GSPC",
+        "US30": "^DJI",
+        "DOW": "^DJI",
+        "XAUUSD": "GC=F",
+        "GOLD": "GC=F",
+        "ORO": "GC=F",
+        "WTI": "CL=F",
+        "PETROLEO": "CL=F",
+        "OIL": "CL=F",
+        "BRENT": "BZ=F",
+        "BTC": "BTC-USD",
+        "ETH": "ETH-USD",
+        "SOL": "SOL-USD",
+    }
+    return alias_map.get(cleaned, raw_symbol.strip())
+
+if "Otro" in selected_ticker_option:
+    raw_symbol_input = st.sidebar.text_input("Escribe el Símbolo / Ticker manual", value="SPY", help="Ej. AAPL, EURUSD=X, NAS100, XAUUSD, BTC-USD")
+    symbol = translate_ticker_alias(raw_symbol_input)
+else:
+    part = selected_ticker_option.split("(")[0].strip()
+    symbol = translate_ticker_alias(part)
+
+# Mapeo de clase de activo para data_engine
+if asset_class_selection == "Criptomonedas":
+    asset_class = "Crypto"
+elif asset_class_selection == "Materias Primas (Commodities)":
+    if "/" in symbol or "VS" in symbol.upper():
+        asset_class = "Commodities / Spread"
+    else:
+        asset_class = "Equities"
+else:
+    asset_class = "Equities"
+
+years = st.sidebar.slider("Historial (años)", 3.0, 10.0, 5.5, 0.5)
+min_years = st.sidebar.slider("Mínimo años requeridos", 3.0, 7.0, 5.0, 0.5)
+strict_min = st.sidebar.checkbox("Exigir mínimo estricto", value=True)
+
+st.sidebar.markdown("---")
+st.sidebar.subheader("📊 Deflated Sharpe Ratio")
+n_trials = st.sidebar.number_input("Nº de ensayos / backtests (N)", min_value=1, max_value=500, value=20, step=1,
+    help="Número de configuraciones probadas durante la búsqueda del mejor parámetro. Penaliza el Sharpe observado.")
+risk_free = st.sidebar.number_input("Tasa libre de riesgo anual", min_value=0.0, max_value=0.2, value=0.0, step=0.005, format="%.4f")
+annualization_default = 365.0 if asset_class_selection == "Criptomonedas" else 252.0
+annualization = st.sidebar.number_input("Factor de anualización", min_value=50.0, max_value=10000.0, value=annualization_default, step=1.0,
+    help="365 para Criptomonedas 24/7, 252 para el resto.")
+st.sidebar.markdown("---")
+strategy_name = st.sidebar.selectbox(
+    "Estrategia a auditar",
+    [
+        "Macro Trend Momentum",
+        "Cointegrated Pair Spread",
+        "Curve-Fitted Trap",
+        "Random Walk Control",
+        "Mean Reversion RSI(2) - Larry Connors (Long Only)",
+        "Personalizada (Escribir regla)",
+    ],
+    index=0,
+    key="strategy_selectbox_main",
+)
+
+custom_strategy_name = "Estrategia sin nombre"
+custom_rule_text = ""
+
+strategy_kwargs = {}
+with st.sidebar.container():
+    if strategy_name == "Macro Trend Momentum":
+        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia", value="Macro Trend Momentum", key="macro_name_input")
+        st.sidebar.markdown("**Parámetros Macro Trend**")
+        strategy_kwargs["threshold"] = st.sidebar.number_input("Threshold Impulso 3D (ATR)", 0.1, 5.0, 1.0, 0.1, key="macro_threshold")
+        strategy_kwargs["sma_trend_period"] = st.sidebar.number_input("SMA Tendencia (barras)", 10, 200, 50, 1, key="macro_sma_trend")
+        strategy_kwargs["sma_exit_period"] = st.sidebar.number_input("SMA Salida (barras)", 2, 30, 5, 1, key="macro_sma_exit")
+        strategy_kwargs["hard_stop_atr_mult"] = st.sidebar.number_input("Hard Stop ATR mult", 0.5, 5.0, 2.5, 0.1, key="macro_hard_stop")
+    elif strategy_name == "Cointegrated Pair Spread":
+        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia", value="Cointegrated Pair Spread", key="pair_name_input")
+        st.sidebar.markdown("**Parámetros Pair Spread**")
+        strategy_kwargs["z_entry"] = st.sidebar.number_input("Z-Score Entrada", 0.5, 5.0, 1.8, 0.1, key="pair_z_entry")
+        strategy_kwargs["lookback"] = st.sidebar.number_input("Lookback Z-Score", 5, 120, 20, 1, key="pair_lookback")
+        strategy_kwargs["z_exit"] = st.sidebar.number_input("Z-Score Salida", 0.0, 2.0, 0.0, 0.1, key="pair_z_exit")
+        strategy_kwargs["z_stop"] = st.sidebar.number_input("Z-Score Stop", 1.0, 5.0, 3.2, 0.1, key="pair_z_stop")
+    elif strategy_name == "Curve-Fitted Trap":
+        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia", value="Curve-Fitted Trap", key="trap_name_input")
+        st.sidebar.markdown("**Parámetros Curve-Fitted Trap**")
+        strategy_kwargs["fast_ema"] = st.sidebar.number_input("EMA Rápida", 2, 30, 7, 1, key="trap_fast_ema")
+        strategy_kwargs["rsi_thresh"] = st.sidebar.number_input("RSI Threshold", 30.0, 80.0, 53.0, 0.5, key="trap_rsi_thresh")
+        strategy_kwargs["rsi_period"] = st.sidebar.number_input("RSI Period", 2, 20, 5, 1, key="trap_rsi_period")
+    elif strategy_name == "Mean Reversion RSI(2) - Larry Connors (Long Only)":
+        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia", value="Larry Connors RSI(2)", key="connors_name_input")
+        st.sidebar.markdown("**Parámetros Larry Connors RSI(2)**")
+        strategy_kwargs["rsi_threshold"] = st.sidebar.number_input("Umbral RSI(2) Sobreventa", 1.0, 30.0, 10.0, 1.0, key="connors_rsi_thresh")
+        strategy_kwargs["rsi_period"] = st.sidebar.number_input("Periodo RSI(2)", 1, 10, 2, 1, key="connors_rsi_period")
+        strategy_kwargs["sma_trend_period"] = st.sidebar.number_input("SMA Tendencia", 50, 300, 200, 1, key="connors_sma_trend")
+        strategy_kwargs["sma_exit_period"] = st.sidebar.number_input("SMA Salida", 2, 20, 5, 1, key="connors_sma_exit")
+    elif strategy_name == "Personalizada (Escribir regla)":
+        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia Custom", value="Mi Estrategia Custom", key="custom_name_input")
+        custom_rule_text = st.sidebar.text_area("Regla en Lenguaje Natural", value="Comprar cuando RSI(14) < 30 y Cerrar cuando Precio > SMA(10)", key="custom_rule_input")
+        strategy_kwargs["rule_text"] = custom_rule_text
+        strategy_kwargs["custom_name"] = custom_strategy_name
+        strategy_kwargs["rsi_thresh"] = st.sidebar.number_input("RSI Threshold Custom", 10.0, 50.0, 30.0, 1.0, key="custom_rsi_thresh")
+        strategy_kwargs["rsi_period"] = st.sidebar.number_input("RSI Period Custom", 2, 30, 14, 1, key="custom_rsi_period")
+        strategy_kwargs["sma_trend"] = st.sidebar.number_input("SMA Tendencia Custom", 10, 300, 200, 1, key="custom_sma_trend")
+        strategy_kwargs["sma_exit"] = st.sidebar.number_input("SMA Salida Custom", 2, 50, 10, 1, key="custom_sma_exit")
+    else:
+        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia", value="Random Walk Control", key="random_name_input")
+        st.sidebar.markdown("**Parámetros Control Nulo**")
+        strategy_kwargs["lookback"] = st.sidebar.number_input("Lookback Volatilidad", 5, 100, 20, 1, key="control_lookback")
+        strategy_kwargs["band_threshold"] = st.sidebar.number_input("Band Threshold", 0.5, 5.0, 2.0, 0.1, key="control_band_thresh")
+        strategy_kwargs["seed"] = st.sidebar.number_input("Seed", 1, 10000, 42, 1, key="control_seed")
+
+# Gestión de estado para Re-Testeo y penalización de DSR
+if "last_sidebar_strategy" not in st.session_state or st.session_state.get("last_sidebar_strategy") != strategy_name:
+    st.session_state["last_sidebar_strategy"] = strategy_name
+    st.session_state["retest_performed"] = False
+    st.session_state["retest_trials_added"] = 0
+    if "active_rescue_kwargs" in st.session_state:
+        del st.session_state["active_rescue_kwargs"]
+    if "previous_audit_metrics" in st.session_state:
+        del st.session_state["previous_audit_metrics"]
+
+effective_strategy_kwargs = strategy_kwargs.copy()
+if st.session_state.get("retest_performed", False) and "active_rescue_kwargs" in st.session_state:
+    effective_strategy_kwargs.update(st.session_state["active_rescue_kwargs"])
+
+effective_n_trials = n_trials + st.session_state.get("retest_trials_added", 0)
+st.sidebar.markdown("---")
+st.sidebar.subheader("💰 Gestión de Capital y Riesgo")
+account_capital = st.sidebar.number_input("Capital de Cuenta (USD)", min_value=1000.0, max_value=10000000.0, value=100000.0, step=1000.0)
+risk_pct_trade = st.sidebar.slider("Riesgo por Operación (%)", 0.1, 5.0, 1.0, 0.1, help="Porcentaje de capital arriesgado por trade (Grossman & Zhou).")
+
+st.sidebar.markdown("---")
+st.sidebar.subheader("💸 Costos de Transacción (override)")
+use_custom_costs = st.sidebar.checkbox("Usar costos personalizados", value=False)
+if use_custom_costs:
+    custom_slip = st.sidebar.number_input("Slippage (bps/lado)", 0.0, 100.0, 5.0, 0.5)
+    custom_comm = st.sidebar.number_input("Comisión (bps/lado)", 0.0, 100.0, 10.0, 0.5)
+else:
+    custom_slip = None
+    custom_comm = None
+
+run_audit = st.sidebar.button("🚀 EJECUTAR AUDITORÍA INSTITUCIONAL", type="primary", use_container_width=True)
+
+STRATEGY_MAP = {
+    "Macro Trend Momentum": macro_trend_momentum,
+    "Cointegrated Pair Spread": cointegrated_pair_spread,
+    "Curve-Fitted Trap": curve_fitted_trap,
+    "Random Walk Control": random_walk_control,
+    "Mean Reversion RSI(2) - Larry Connors (Long Only)": mean_reversion_rsi2_connors,
+}
+
+def _get_scalar_val(val: Any, default: float) -> float:
+    if val is None:
+        return default
+    if isinstance(val, (list, tuple)):
+        val = val[0] if len(val) > 0 else default
+    try:
+        return float(val)
+    except Exception:
+        return default
+
+
+def build_param_grid(base_kwargs: dict) -> dict:
+    grid = {}
+    for k, v in base_kwargs.items():
+        scalar_v = _get_scalar_val(v, 1.0)
+        if isinstance(v, (int, float, list, tuple)) and k not in ("seed",):
+            if isinstance(v, int) or (isinstance(v, (list, tuple)) and isinstance(v[0], int)):
+                step = max(1, int(abs(scalar_v) * 0.2))
+                int_v = int(round(scalar_v))
+                grid[k] = [max(1, int_v - 2*step), max(1, int_v - step), int_v, int_v + step, int_v + 2*step]
+            else:
+                step = abs(scalar_v) * 0.2
+                grid[k] = [round(scalar_v - 2*step, 3), round(scalar_v - step, 3), round(scalar_v, 3), round(scalar_v + step, 3), round(scalar_v + 2*step, 3)]
+    return grid
+st.title("🧪 QuantLab Institutional – Probador de Estrategias No-Code")
+st.caption("Auditoría forense con Deflated Sharpe Ratio, Test del Mono, Análisis de Régimen (Hurst/OU) y Generador Fase 4.")
+
+with st.expander("📘 Manual de Funcionamiento del Laboratorio", expanded=False):
+    st.markdown(r"""
+    ### Bienvenido a QuantLab Institutional – Laboratorio Cuantitativo No-Code
+    
+    Este laboratorio realiza una **auditoría forense completa** a estrategias de trading cuantitativo para separar las ventajas estadísticas reales (*Institutional Alpha*) del ruido y del sobreajuste (*overfitting* / minería de datos).
+    
+    #### 📋 Cómo Usar la App
+    1. **Configuración en el Sidebar:** 
+       - Seleccione la clase de activo (*Crypto, Equities, Commodities / Spread, Synthetic Noise*), el símbolo/par y la temporalidad.
+       - Asigne un **Nombre a la Estrategia** personalizado.
+       - Configure los parámetros específicos de la estrategia elegida y los ensayos DSR ($N$).
+       - Ajuste la gestión de capital y los costos de transacción opcionales.
+    2. **Ejecución:** Pulse el botón **🚀 EJECUTAR AUDITORÍA INSTITUCIONAL**.
+    3. **Interpretación y Despliegue:** Analice el dictamen institucional, el semáforo DSR y, si la estrategia es aprobada (🟢 o 🟡), descargue tanto el Manual Operativo de la Estrategia (.md) como el Código de Ejecución en Pine Script v5 para TradingView.
+    
+    ---
+    
+    #### 🚦 Qué Significa el Semáforo DSR (Deflated Sharpe Ratio)
+    El **Deflated Sharpe Ratio (DSR)** de López de Prado y Bailey corrige el problema fundamental de la minería de datos en backtesting: cuanto más configuraciones o ensayos ($N$) se prueban, mayor es la probabilidad de encontrar un Sharpe alto por pura casualidad estocástica.
+    - **🟢 APROBADA:** La estrategia demuestra un rendimiento genuino que sobrevive a la penalización por múltiples ensayos.
+    - **🟡 MARGINAL:** Rendimiento aceptable pero cercano al límite de significancia estadística; requiere precaución o optimización adicional.
+    - **🔴 DESCARTADA:** El Sharpe observado es explicable por azar o sobreajuste (minería de datos). La app bloquea la generación de entregables de despliegue.
+    
+    ---
+    
+    #### 🔍 Cómo Interpretar el Dictamen Institucional
+    - **Test del Mono / White's Reality Check:** Evalúa 1,000 permutaciones bootstrap para comprobar si la estrategia supera a estrategias aleatorias.
+    - **Análisis de Régimen Fractal (Hurst & Ornstein-Uhlenbeck):** Mide si el activo es tendencial ($H > 0.55$), de reversión a la media ($H < 0.45$) o ruido ($H \approx 0.50$).
+    - **WFER (Walk-Forward Efficiency Ratio):** Mide la robustez fuera de muestra (exigido $\ge 50\%$).
+    - **CPCV (Combinatorial Purged Cross-Validation):** Valida la consistencia en múltiples caminos cruzados sin filtración de datos futuros (*look-ahead bias*).
+    """)
+
+if not run_audit:
+    st.info("Configure los parámetros en la barra lateral y pulse **EJECUTAR AUDITORÍA INSTITUCIONAL**.")
+    st.stop()
+
+with st.spinner(f"Descargando y normalizando {symbol} ({asset_class} {timeframe})..."):
+    try:
+        ingestion = load_market_data(
+            asset_class=asset_class,
+            symbol=symbol,
+            timeframe=timeframe,
+            years=years,
+            min_years=min_years,
+            strict_min_years=strict_min,
+        )
+    except Exception as e:
+        st.error(f"❌ Error en ingesta de datos: {e}")
+        st.stop()
+
+with st.expander("📋 Ficha de Trazabilidad de Datos", expanded=True):
+    ingestion.print_banner()
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Proveedor", ingestion.provider_used)
+    col2.metric("Velas cerradas", f"{ingestion.rows:,}")
+    col3.metric("Rango temporal", f"{ingestion.span_years:.2f} años")
+    col4.metric("≥ 5 años", "✅ VERIFICADO" if ingestion.is_min_span_valid else "⚠️ INSUFICIENTE")
+    st.caption(f"UTC: {ingestion.start_utc} → {ingestion.end_utc} | Costos: {ingestion.commission_bps:.1f} bps comm + {ingestion.slippage_bps:.1f} bps slip")
+if strategy_name == "Personalizada (Escribir regla)":
+    strategy_fn = custom_rule_strategy
+else:
+    strategy_fn = STRATEGY_MAP.get(strategy_name, macro_trend_momentum)
+
+param_items = list(strategy_kwargs.items())
+robust_param1 = param_items[0] if param_items else ("threshold", 1.0)
+robust_param2 = param_items[1] if len(param_items) > 1 else robust_param1
+param_grid = build_param_grid(strategy_kwargs)
+
+with st.spinner("Ejecutando batería de tortura estadística (WFA, Robustez, Mono, CPCV, CPS, Hurst, OU, DSR)..."):
+    try:
+        audit_result = run_institutional_audit(
+            ingestion=ingestion,
+            strategy_fn=strategy_fn,
+            strategy_kwargs=effective_strategy_kwargs,
+            param_grid=param_grid,
+            robust_param1=robust_param1,
+            robust_param2=robust_param2,
+        )
+    except Exception as e:
+        st.error(f"❌ Error en auditoría: {e}")
+        st.stop()
+
+# Cálculo de Max Drawdown y recalibración de DSR con ensayos efectivos (penalizados si hubo retest)
+try:
+    bt_diag = strategy_fn(ingestion.df, **effective_strategy_kwargs, slippage_bps=ingestion.slippage_bps, commission_bps=ingestion.commission_bps)
+    eq_diag = bt_diag.equity_curve
+    roll_max_diag = eq_diag.cummax()
+    dd_diag = ((eq_diag - roll_max_diag) / roll_max_diag) * 100.0
+    max_dd_val = abs(float(dd_diag.min())) if len(dd_diag) > 0 else 0.0
+except Exception:
+    max_dd_val = 0.0
+
+dsr = deflated_sharpe_ratio(bt_diag.net_returns if 'bt_diag' in locals() else ingestion.df["close"].pct_change().dropna(), n_trials=effective_n_trials, annualization=annualization)
+monkey = audit_result.get("monkey_test", {})
+hurst = audit_result.get("hurst", {})
+ou = audit_result.get("ornstein_uhlenbeck", {})
+wfa = audit_result.get("wfa", {})
+robust = audit_result.get("robustness", {})
+cpcv = audit_result.get("cpcv", {})
+cps = audit_result.get("cps", {})
+verdict = audit_result.get("verdict", "DESCONOCIDO")
+sharpe_net = audit_result.get("sharpe_net", 0.0)
+
+# Extracción segura de Profit Factor (pf) con cálculo de respaldo si no está presente
+pf = audit_result.get("profit_factor", audit_result.get("pf", 0.0))
+if pf is None or pf == 0.0:
+    gross_profit = audit_result.get("gross_profit", 0.0)
+    gross_loss = audit_result.get("gross_loss", 0.0)
+    if gross_loss and gross_loss != 0.0:
+        pf = abs(gross_profit / gross_loss)
+    else:
+        metrics = audit_result.get("metrics", {})
+        pf = metrics.get("profit_factor", metrics.get("pf", 1.0))
+
+st.markdown("---")
+with st.expander("🧩 Core Logic Estructurado que Ejecutó el Backtest", expanded=True):
+    core_logic_display = {
+        "Estrategia Seleccionada": strategy_name,
+        "Nombre Asignado": custom_strategy_name,
+        "Regla / Lógica en Lenguaje Natural": custom_rule_text if strategy_name == "Personalizada (Escribir regla)" else f"Preset Institucional: {strategy_name}",
+        "Parámetros Configurados": strategy_kwargs,
+        "Modelo Temporal": "Cero Look-Ahead Bias: Generación al cierre (t), ejecución en apertura siguiente (t+1)",
+        "Gestión de Riesgo": f"Capital: ${account_capital:,.2f} | Riesgo por trade: {risk_pct_trade}% | Fricciones: Comisión y Slippage reales"
+    }
+    st.json(core_logic_display)
+
+st.markdown("---")
+st.header("📈 Dictamen de Auditoría Institucional")
+
+def style_verdict(verdict: str) -> str:
+    if "🟢" in verdict:
+        return f'<span style="color:#00E676;font-weight:700;font-size:1.2rem;">{verdict}</span>'
+    if "🟡" in verdict:
+        return f'<span style="color:#FFB300;font-weight:700;font-size:1.2rem;">{verdict}</span>'
+    return f'<span style="color:#FF1744;font-weight:700;font-size:1.2rem;">{verdict}</span>'
+
+col_verdict, col_prob, col_sharpe = st.columns([2, 1, 1])
+with col_verdict:
+    st.markdown("### Semáforo DSR (Anti-Minería de Datos)")
+    st.markdown(style_verdict(dsr.get("verdict", "🔴 DESCARTADA")), unsafe_allow_html=True)
+    st.caption(f"Probabilidad genuina (p): **{dsr.get('prob_genuine', 0):.2%}**  \n"
+               f"Sharpe observado: **{dsr.get('observed_sharpe', 0):.2f}**  \n"
+               f"Sharpe deflactado: **{dsr.get('deflated_sharpe', 0):.2f}**  \n"
+               f"E[max SR|null] (N={dsr.get('n_trials', '?')}): **{dsr.get('expected_max_sharpe_null', 0):.2f}**")
+
+with col_prob:
+    st.metric("Prob. Genuina (p)", f"{dsr.get('prob_genuine', 0):.2%}",
+              "Probabilidad de que el Sharpe observado no sea producto de sesgada selección.")
+    st.metric("Asimetría (γ₃)", f"{dsr.get('skewness', 0):.3f}", "Asimetría de retornos.")
+    st.metric("Curtosis (γ₄)", f"{dsr.get('kurtosis', 0):.3f}", "Curtosis (normal = 3.0).")
+
+with col_sharpe:
+    st.metric("Sharpe Neto (anual.)", f"{sharpe_net:.2f}", "Sharpe neto de costos.")
+    st.metric("Profit Factor", f"{pf:.2f}", "Ganancias brutas / |Pérdidas brutas|.")
+
+st.markdown("---")
+st.subheader("🐒 Test del Mono / White's Reality Check (1,000 permutaciones)")
+col_m1, col_m2, col_m3 = st.columns(3)
+col_m1.metric("p-value Sharpe", f"{monkey.get('p_value', 1.0):.5f}", "Proporción de permutaciones que igualan o superan el Sharpe observado.")
+col_m2.metric("Alpha Validado", "✅ SÍ" if monkey.get("alpha_validated") else "❌ NO", "p < 0.05 y Sharpe > 0 ⇒ Alpha genuino.")
+col_m3.metric("Sharpe Observado", f"{monkey.get('observed_sharpe', 0):.2f}", "Sharpe anualizado vs distribución nula.")
+with st.expander("Detalles de la distribución nula (percentiles)"):
+    st.json(monkey.get("percentiles", {}))
+
+st.subheader("🧬 Análisis de Régimen Estocástico (ADN del Activo)")
+col_h1, col_h2, col_h3, col_h4 = st.columns(4)
+col_h1.metric("Exponente Hurst (H)", f"{hurst.get('hurst_exponent', 0):.3f}", "H > 0.55 ⇒ Tendencia | H < 0.45 ⇒ Reversión | H ≈ 0.50 ⇒ Ruido.")
+col_h2.metric("R² Ajuste Log-Log", f"{hurst.get('r_squared', 0):.3f}", "Calidad del escalamiento.")
+col_h3.metric("Régimen", hurst.get('regime', 'N/A'), "Clasificación automática fractal.")
+col_h4.metric("Vida Media OU (velas)", f"{ou.get('half_life_bars', float('inf')):.1f}", "Tiempo medio de reversión (Ornstein-Uhlenbeck).")
+with st.expander("Parámetros OU completos"):
+    st.json({k: (v if not isinstance(v, float) or not (v == float('inf') or v != v) else "inf") for k, v in ou.items()})
+
+st.subheader("📋 Resumen de Validación por Fases")
+phase_cols = st.columns(4)
+phase_cols[0].metric("Fase 1 (WFA + Robustez + Mono)", "✅ PASS" if all([wfa.get("is_adaptable"), robust.get("is_robust"), monkey.get("alpha_validated")]) else "❌ FAIL")
+phase_cols[1].metric("WFER (Pardo)", f"{wfa.get('wfer_pct', 0):.1f}%", "Walk-Forward Efficiency Ratio ≥ 50%")
+phase_cols[2].metric("Robustez ±5%", robust.get("status", "N/A"), "Estabilidad de parámetros")
+phase_cols[3].metric("CPS Latencia (1 vela)", f"{cps.get('one_bar_decay_pct', 0):.1f}% caída PF", "Penalización por retardo ≤ 25%")
+
+phase_cols2 = st.columns(4)
+phase_cols2[0].metric("CPCV (Prado)", f"{cpcv.get('pct_positive_paths', 0):.0f}% paths > 0", "Combinatorial Purged CV")
+phase_cols2[1].metric("Estado CPCV", cpcv.get("status", "N/A"))
+phase_cols2[2].metric("Dictamen Final", verdict, "Veredicto global")
+phase_cols2[3].metric("Fase 4 Despliegue", "🟢 LISTO" if verdict == "INSTITUTIONAL_ALPHA_APPROVED" else "🔴 BLOQUEADO", "Genera manual y Pine Script solo si aprueba Fase 1 y 2.")
+
+st.markdown("---")
+st.header("🛠️ Diagnóstico de Rescate y Re-Testeo (Anti-Overfitting)")
+
+# 1. Diagnóstico Inteligente de Fallos
+st.subheader("1. 🧠 Diagnóstico Inteligente de Fallos")
+
+h_val = hurst.get('hurst_exponent', 0.5)
+monkey_p = monkey.get('p_value', 1.0)
+alpha_ok = monkey.get('alpha_validated', False)
+dsr_prob = dsr.get('prob_genuine', 0.0)
+dsr_verd = dsr.get('verdict', '🔴 DESCARTADA')
+
+diagnostic_reasons = []
+
+if "Trend" in strategy_name or "Momentum" in strategy_name:
+    if h_val < 0.48:
+        diagnostic_reasons.append(f"• **Conflicto de Régimen Fractal**: El activo presenta reversión a la media (Hurst H = {h_val:.3f} < 0.48), mientras que la estrategia es de tendencia.")
+    elif 0.48 <= h_val <= 0.53:
+        diagnostic_reasons.append(f"• **Régimen de Ruido Aleatorio**: El Hurst H = {h_val:.3f} indica ausencia de memoria estadística clara.")
+elif "Mean Reversion" in strategy_name or "Connors" in strategy_name or "Pair Spread" in strategy_name or "Trap" in strategy_name:
+    if h_val > 0.55:
+        diagnostic_reasons.append(f"• **Conflicto de Régimen Fractal**: El activo es fuertemente tendencial (Hurst H = {h_val:.3f} > 0.55), haciendo riesgoso operar reversión a la media.")
+
+if pf < 1.0:
+    diagnostic_reasons.append(f"• **Deficiencia de Expectativa Matemática**: Profit Factor = {pf:.2f} (< 1.0).")
+elif pf < 1.15:
+    diagnostic_reasons.append(f"• **Margen de Fricción Insuficiente**: Profit Factor ({pf:.2f}) vulnerable a costos reales.")
+
+if max_dd_val > 15.0:
+    diagnostic_reasons.append(f"• **Exceso de Drawdown**: Max Drawdown de {max_dd_val:.1f}% supera el límite institucional (< 15%).")
+
+if not alpha_ok:
+    diagnostic_reasons.append(f"• **Fallo en el Test del Mono (p = {monkey_p:.4f})**: Indistinguible de un proceso aleatorio.")
+
+if "🟢" not in dsr_verd and "🟡" not in dsr_verd:
+    diagnostic_reasons.append(f"• **Penalización por Data Mining (DSR)**: {dsr_verd} (Prob. Genuina {dsr_prob:.2%}), reflejando sobreajuste por N = {effective_n_trials} ensayos.")
+
+if not diagnostic_reasons:
+    diagnostic_reasons.append("• La estrategia cumple con los estándares cuantitativos básicos.")
+
+for reason in diagnostic_reasons:
+    st.markdown(reason)
+
+# 2. Propuestas Concretas de Ajuste (Anti-Overfitting)
+st.subheader("2. 💡 Propuestas Concretas de Ajuste (Anti-Overfitting)")
+
+proposals = []
+if "Connors" in strategy_name or "RSI(2)" in strategy_name:
+    proposals = [
+        {"id": 1, "title": "Bajar umbral RSI(2) a 5.0", "param_key": "rsi_threshold", "new_val": 5.0, "desc": "Filtra entradas prematuras exigiendo mayor sobreventa extrema."},
+        {"id": 2, "title": "Ajustar SMA de tendencia a 100", "param_key": "sma_trend_period", "new_val": 100, "desc": "Facilita participación en correcciones intermedias."},
+        {"id": 3, "title": "Ampliar SMA de salida a 10", "param_key": "sma_exit_period", "new_val": 10, "desc": "Incrementa permanencia para capturar rebotes y mejorar ratio R:R."},
+    ]
+elif "Macro Trend" in strategy_name:
+    proposals = [
+        {"id": 1, "title": "Aumentar Threshold a 1.5 ATR", "param_key": "threshold", "new_val": 1.5, "desc": "Reduce falsas rupturas en mercados laterales."},
+        {"id": 2, "title": "Ajustar SMA Tendencia a 100", "param_key": "sma_trend_period", "new_val": 100, "desc": "Adapta el filtro a ciclos ágiles."},
+        {"id": 3, "title": "Ajustar SMA Salida a 8", "param_key": "sma_exit_period", "new_val": 8, "desc": "Optimiza velocidad de salida."},
+    ]
+elif "Pair Spread" in strategy_name:
+    proposals = [
+        {"id": 1, "title": "Elevar Z-Score Entrada a 2.2", "param_key": "z_entry", "new_val": 2.2, "desc": "Exige mayor divergencia estadística."},
+        {"id": 2, "title": "Ampliar Lookback Z-Score a 40", "param_key": "lookback", "new_val": 40, "desc": "Estabiliza media de cointegración."},
+        {"id": 3, "title": "Ajustar Z-Score Stop a 2.5", "param_key": "z_stop", "new_val": 2.5, "desc": "Corta pérdidas rápidamente."},
+    ]
+else:
+    proposals = [
+        {"id": 1, "title": "Ajustar parámetro principal +20%", "param_key": list(effective_strategy_kwargs.keys())[0] if effective_strategy_kwargs else "threshold", "new_val": round(_get_scalar_val(list(effective_strategy_kwargs.values())[0] if effective_strategy_kwargs else 1.0, 1.0) * 1.2, 2), "desc": "Reduce sensibilidad al ruido."},
+        {"id": 2, "title": "Ajustar periodo secundario a 50", "param_key": list(effective_strategy_kwargs.keys())[1] if len(effective_strategy_kwargs) > 1 else list(effective_strategy_kwargs.keys())[0] if effective_strategy_kwargs else "sma_trend", "new_val": 50, "desc": "Suaviza señal temporal."},
+        {"id": 3, "title": "Optimizar salida a 10 periodos", "param_key": "sma_exit_period" if "sma_exit_period" in effective_strategy_kwargs else "sma_exit" if "sma_exit" in effective_strategy_kwargs else list(effective_strategy_kwargs.keys())[-1], "new_val": 10, "desc": "Mejora captura de beneficios."},
+    ]
+
+for p in proposals:
+    st.markdown(f"**Opción {p['id']}: {p['title']}**  \n* {p['desc']}")
+
+if not alpha_ok:
+    st.warning("⚠️ **Advertencia Anti-Overfitting (Test del Mono Fallido)**: El Test del Mono no superó p < 0.05. La teoría cuantitativa institucional advierte que **esta estrategia no debe rescatarse por parámetros**, ya que el resultado será sobreajuste puro.")
+
+# 3. Botón Interactivo de Re-Testeo
+st.subheader("3. 🧪 Botón Interactivo de Re-Testeo")
+
+proposal_labels = [f"Opción {p['id']}: {p['title']}" for p in proposals]
+selected_proposal_label = st.selectbox("Selecciona la propuesta a probar:", proposal_labels, key="rescue_proposal_selectbox")
+
+col_bt1, col_bt2 = st.columns(2)
+with col_bt1:
+    if st.button("🧪 Re-Testear con Nuevos Parámetros", type="primary", use_container_width=True, key="btn_execute_retest"):
+        chosen_p = next((p for p in proposals if f"Opción {p['id']}" in selected_proposal_label), proposals[0])
+        if "previous_audit_metrics" not in st.session_state:
+            st.session_state["previous_audit_metrics"] = {"sharpe": sharpe_net, "pf": pf, "dsr": dsr.get("deflated_sharpe", 0.0), "verdict": verdict, "n_trials": effective_n_trials}
+        if "active_rescue_kwargs" not in st.session_state:
+            st.session_state["active_rescue_kwargs"] = effective_strategy_kwargs.copy()
+        target_param = chosen_p["param_key"]
+        target_val = chosen_p["new_val"]
+        st.session_state["active_rescue_kwargs"][target_param] = target_val
+        if "retest_trials_added" not in st.session_state:
+            st.session_state["retest_trials_added"] = 0
+        st.session_state["retest_trials_added"] += 1
+        st.session_state["retest_performed"] = True
+        st.success(f"✅ Parámetro '{target_param}' actualizado a {target_val}. Ensayos N incrementados en +1 (Penalización DSR aplicada). Re-ejecutando...")
+        st.rerun()
+
+with col_bt2:
+    if st.button("🔄 Restaurar Parámetros Originales", use_container_width=True, key="btn_reset_retest"):
+        st.session_state["retest_performed"] = False
+        st.session_state["retest_trials_added"] = 0
+        if "active_rescue_kwargs" in st.session_state:
+            del st.session_state["active_rescue_kwargs"]
+        if "previous_audit_metrics" in st.session_state:
+            del st.session_state["previous_audit_metrics"]
+        st.info("🔄 Parámetros restaurados al estado original.")
+        st.rerun()
+
+if st.session_state.get("retest_performed", False) and "previous_audit_metrics" in st.session_state:
+    st.markdown("---")
+    st.markdown("### 📊 Comparativa: Antes vs. Después del Re-Testeo")
+    prev = st.session_state["previous_audit_metrics"]
+    comp_cols = st.columns(4)
+    comp_cols[0].metric("Sharpe Neto", f"{sharpe_net:.2f}", delta=f"{sharpe_net - prev['sharpe']:.2f}")
+    comp_cols[1].metric("Profit Factor", f"{pf:.2f}", delta=f"{pf - prev['pf']:.2f}")
+    comp_cols[2].metric("DSR Deflat.", f"{dsr.get('deflated_sharpe', 0):.2f}", delta=f"{dsr.get('deflated_sharpe', 0) - prev['dsr']:.2f}")
+    comp_cols[3].metric("Ensayos N (DSR)", f"{effective_n_trials}", delta=f"+1 (Penalizado)")
+    st.info(f"Dictamen Antes: **{prev['verdict']}** ➔ Dictamen Después: **{verdict}**")
+
+st.markdown("---")
+dsr_verdict = dsr.get("verdict", "🔴 DESCARTADA")
+can_deploy = ("🟢" in dsr_verdict) or ("🟡" in dsr_verdict)
+
+if can_deploy:
+    st.success("✅ La estrategia supera el filtro anti-minería (DSR 🟢/🟡). Se puede generar la documentación de despliegue.")
+    st.subheader("📦 Generador de Paquete de Despliegue (Fase 4)")
+    
+    regime_type = "TREND_MOMENTUM" if hurst.get("hurst_exponent", 0.5) > 0.55 else \
+                  ("MEAN_REVERSION" if hurst.get("hurst_exponent", 0.5) < 0.45 else "DEFENSIVE_CASH")
+    
+    deploy_payload = {
+        "name": f"{custom_strategy_name} - {symbol.replace('/', '-').replace(' ', '')}",
+        "asset_name": symbol,
+        "regime_type": regime_type,
+        "timeframe": f"{timeframe} - Cierre UTC",
+        "sharpe_ratio": round(sharpe_net, 2),
+        "wfer_pct": round(wfa.get("wfer_pct", 0), 1),
+        "p_value": round(monkey.get("p_value", 1.0), 4),
+        "hurst_exponent": round(hurst.get("hurst_exponent", 0.5), 3),
+        "cps_decay_pct": round(cps.get("one_bar_decay_pct", 0), 1),
+        "parameters": strategy_kwargs,
+        "entry_rules": [
+            f"[ ] Filtro Régimen: Hurst H {'> 0.55' if regime_type == 'TREND_MOMENTUM' else '< 0.45'} confirmado.",
+            f"[ ] Gatillo: {strategy_name} señales causales validadas.",
+            "[ ] Costos: Slippage + Comisión ≤ umbral tolerado.",
+        ],
+        "exit_rules": [
+            "[ ] Stop Loss estructural activado (ATR / Z-Score).",
+            "[ ] Take Profit / Trailing Stop según reglas de la estrategia.",
+            "[ ] Invalidación de régimen (cambio de Hurst).",
+        ],
+        "max_tolerable_slippage_bps": 12.0,
+        "commission_bps": ingestion.commission_bps,
+    }
+    
+    col_dl1, col_dl2 = st.columns(2)
+    
+    with col_dl1:
+        if st.button("📄 Generar Ficha Técnica Operativa (Markdown)", type="primary", use_container_width=True):
+            with st.spinner("Generando manual sistemático..."):
+                phase4_pkg = generate_phase4_deployment_package(deploy_payload)
+                manual_md = phase4_pkg["operational_manual_md"]
+                st.download_button(
+                    label="⬇️ Descargar Manual Operativo (.md)",
+                    data=manual_md,
+                    file_name=f"MANUAL_OPERATIVO_{deploy_payload['name']}.md",
+                    mime="text/markdown",
+                    use_container_width=True,
+                )
+                with st.expander("Vista previa del Manual (primeros 3000 caracteres)"):
+                    st.code(manual_md[:3000] + ("..." if len(manual_md) > 3000 else ""), language="markdown")
+    
+    with col_dl2:
+        if st.button("📊 Generar Pine Script v5 (TradingView)", type="primary", use_container_width=True):
+            with st.spinner("Generando código Pine Script v5..."):
+                phase4_pkg = generate_phase4_deployment_package(deploy_payload)
+                pine_code = phase4_pkg["pine_script_v5"]
+                st.download_button(
+                    label="⬇️ Descargar Pine Script v5 (.pine)",
+                    data=pine_code,
+                    file_name=f"{deploy_payload['name']}_QuantLab.pine",
+                    mime="text/plain",
+                    use_container_width=True,
+                )
+                with st.expander("Vista previa del Pine Script (primeras 100 líneas)"):
+                    st.code("\n".join(pine_code.splitlines()[:100]) + ("..." if len(pine_code.splitlines()) > 100 else ""), language="text")
+else:
+    st.error("🔴 La estrategia **NO supera** el filtro anti-minería de datos (DSR 🔴 DESCARTADA). "
+             "No se genera documentación de despliegue institucional. "
+             "Considere: reducir N (ensayos), mejorar calidad de datos, cambiar de régimen o descartar la estrategia.")
+
+st.markdown("---")
+st.caption("QuantLab Institutional – Auditoría Cuantitativa Forense | Basado en Pardo (2008), López de Prado (2014, 2018), Aronson (2006), Grossman & Zhou (1993)")
+

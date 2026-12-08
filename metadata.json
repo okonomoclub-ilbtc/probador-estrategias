@@ -1,0 +1,6 @@
+{
+  "name": "QuantLab: Institutional Quantitative Torture & Validation Engine",
+  "description": "Institutional-grade statistical torture laboratory and quantitative validation pipeline. Features purged In-Sample/Out-of-Sample split, Walk-Forward Analysis (WFER), parameter robustness matrices, Permutation Monkey Test, asymptotic stress decay, Combinatorial Purged Cross-Validation (CPCV), regime ANOVA, latency penalty (CPS), inverse residual Rademacher bootstrap, Hurst exponent stochastic DNA, and Ornstein-Uhlenbeck adaptive routing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

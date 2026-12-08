@@ -1,0 +1,8 @@
+streamlit
+numpy
+pandas
+scipy
+yfinance
+plotly
+ccxt
+python-dotenv

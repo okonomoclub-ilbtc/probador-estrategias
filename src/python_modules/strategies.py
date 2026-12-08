@@ -1,0 +1,731 @@
+"""
+@license
+SPDX-License-Identifier: Apache-2.0
+strategies.py - Vectorized Institutional Strategy Library (Zero Look-Ahead Bias)
+
+Todas las estrategias generan señales causales al cierre de la barra t utilizando
+exclusivamente información disponible hasta t (inclusive), y ejecutan estrictamente
+en la apertura de la barra siguiente (t + 1) mediante shift(1) sobre la posición.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional, Dict, Any
+
+import numpy as np
+import pandas as pd
+
+
+@dataclass(frozen=True)
+class StrategyBacktestResult:
+    """Contenedor tipado para resultados dinámicos de backtest sin sesgo de anticipación."""
+    strategy_name: str
+    raw_signals: pd.Series
+    executed_positions: pd.Series
+    asset_open_returns: pd.Series
+    gross_returns: pd.Series
+    net_returns: pd.Series
+    transaction_costs: pd.Series
+    equity_curve: pd.Series
+    params: Dict[str, Any]
+
+
+def _validate_ohlcv_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """Normaliza y valida columnas OHLCV requeridas sin mutar el DataFrame original."""
+    if df is None or df.empty:
+        raise ValueError("El DataFrame OHLCV está vacío o es None.")
+
+    normalized = df.copy()
+    normalized.columns = [str(c).strip().lower() for c in normalized.columns]
+
+    required = {"open", "high", "low", "close", "volume"}
+    missing = required - set(normalized.columns)
+    if missing:
+        raise ValueError(f"Faltan columnas OHLCV obligatorias: {sorted(missing)}")
+
+    return normalized
+
+
+def _safe_float(val: Any, default: float) -> float:
+    if val is None:
+        return default
+    if isinstance(val, (list, tuple)):
+        val = val[0] if len(val) > 0 else default
+    try:
+        return float(val)
+    except Exception:
+        return default
+
+
+def _safe_int(val: Any, default: int) -> int:
+    if val is None:
+        return default
+    if isinstance(val, (list, tuple)):
+        val = val[0] if len(val) > 0 else default
+    try:
+        return int(round(float(val)))
+    except Exception:
+        return default
+
+
+
+def _resolve_friction_bps(
+    df: Optional[pd.DataFrame] = None,
+    slippage_bps: Optional[float] = None,
+    commission_bps: Optional[float] = None,
+) -> tuple[float, float]:
+    """
+    Resuelve slippage y comisiones en basis points (bps) con soporte para DataFrame y valores por defecto institucionales.
+    Retorna (eff_slippage, eff_commission).
+    """
+    slip = 5.0
+    comm = 10.0
+
+    if slippage_bps is not None:
+        try:
+            slip = float(slippage_bps)
+        except Exception:
+            pass
+    elif df is not None and hasattr(df, "columns"):
+        for col in ["slippage_bps", "slippage", "slip"]:
+            if col in df.columns:
+                s_val = df[col].dropna()
+                if not s_val.empty:
+                    try:
+                        slip = float(s_val.iloc[0])
+                        break
+                    except Exception:
+                        pass
+
+    if commission_bps is not None:
+        try:
+            comm = float(commission_bps)
+        except Exception:
+            pass
+    elif df is not None and hasattr(df, "columns"):
+        for col in ["commission_bps", "commission", "comm"]:
+            if col in df.columns:
+                c_val = df[col].dropna()
+                if not c_val.empty:
+                    try:
+                        comm = float(c_val.iloc[0])
+                        break
+                    except Exception:
+                        pass
+
+    return slip, comm
+
+
+def backtest_next_open(
+    df: pd.DataFrame,
+    raw_signals: pd.Series,
+    strategy_name: str,
+    params: Dict[str, Any],
+    slippage_bps: Optional[float] = None,
+    commission_bps: Optional[float] = None,
+    extra_latency_bars: int = 0,
+) -> StrategyBacktestResult:
+    """
+    Motor de ejecución vectorizado en la APERTURA de la barra siguiente (shift(1)).
+
+    Flujo temporal estricto (cero look-ahead bias):
+      1. Al cierre de la barra t, el algoritmo produce raw_signals[t] ∈ {-1, 0, +1}.
+      2. La orden se ejecuta al precio de apertura de la barra t + 1 + extra_latency_bars:
+         executed_positions[k] = raw_signals.shift(1 + extra_latency_bars)[k].
+      3. Una posición mantenida durante la barra k (entrada en open[k]) captura el
+         retorno open-to-open: (open[k+1] - open[k]) / open[k].
+      4. En la última barra disponible (donde open[N] no existe), el retorno abierto
+         se marca a mercado contra el cierre final (close[-1] - open[-1]) / open[-1]
+         cuando hay posición activa, evitando inventar datos futuros.
+    """
+    data = _validate_ohlcv_columns(df)
+    if extra_latency_bars < 0:
+        raise ValueError("extra_latency_bars debe ser >= 0.")
+
+    eff_slippage, eff_commission = _resolve_friction_bps(data, slippage_bps, commission_bps)
+    signals = pd.Series(raw_signals, index=data.index, dtype=float).fillna(0.0).clip(-1.0, 1.0)
+
+    # Desplazamiento obligatorio de ejecución a la apertura siguiente: shift(1 + latencia)
+    total_shift = 1 + int(extra_latency_bars)
+    executed_positions = signals.shift(total_shift).fillna(0.0)
+
+    opens = data["open"].astype(float)
+    closes = data["close"].astype(float)
+
+    # Retorno realizable entrando en open[t] hasta open[t+1]
+    next_opens = opens.shift(-1)
+    open_to_open_ret = (next_opens - opens) / opens.replace(0.0, np.nan)
+    # Última barra: mark-to-market intrabarra open[-1] -> close[-1] (sin futuro)
+    if len(open_to_open_ret) > 0:
+        last_open = opens.iloc[-1]
+        open_to_open_ret.iloc[-1] = (
+            (closes.iloc[-1] - last_open) / last_open if last_open > 0 else 0.0
+        )
+    open_to_open_ret = open_to_open_ret.replace([np.inf, -np.inf], 0.0).fillna(0.0)
+
+    # Costos por rotación de posición (slippage + comisiones por lado)
+    cost_rate = (eff_slippage + eff_commission) / 10000.0
+    turnover = executed_positions.diff().abs()
+    turnover.iloc[0] = abs(executed_positions.iloc[0])
+    transaction_costs = turnover * cost_rate
+
+    gross_returns = executed_positions * open_to_open_ret
+    net_returns = gross_returns - transaction_costs
+    equity_curve = (1.0 + net_returns).cumprod() * 100.0
+
+    return StrategyBacktestResult(
+        strategy_name=strategy_name,
+        raw_signals=signals,
+        executed_positions=executed_positions,
+        asset_open_returns=open_to_open_ret,
+        gross_returns=gross_returns,
+        net_returns=net_returns,
+        transaction_costs=transaction_costs,
+        equity_curve=equity_curve,
+        params=params,
+    )
+
+
+def macro_trend_momentum(
+    df: pd.DataFrame,
+    threshold: float = 1.0,
+    sma_trend_period: int = 50,
+    sma_exit_period: int = 5,
+    hard_stop_atr_mult: float = 2.5,
+    atr_period: int = 14,
+    solo_habiles: bool = True,
+    slippage_bps: Optional[float] = None,
+    commission_bps: Optional[float] = None,
+    extra_latency_bars: int = 0,
+) -> StrategyBacktestResult:
+    """
+    01. Macro Trend Momentum (Impulso 3D + Filtro Macro SMA 50 + Salida SMA 5 + Hard Stop ATR).
+    Arquitectura Ganadora Validada (Variante C):
+      - Gatillo de entrada: Impulso 3D normalizado por ATR >= threshold (1.00 ATR)
+      - Filtro de régimen macro causal: Close(t-1) > SMA(50)(t-1)
+      - Filtro institucional: Días hábiles (Lunes a Viernes) post-ETF
+      - Salida estructural: Cierre diario < SMA(5) o Hard Stop intradía en 2.5 * ATR(14)
+      - Ejecución causal estricta con shift(1 + extra_latency_bars)
+      - Fricción realista: 30 bps roundtrip (15 bps por lado)
+      - Sizing prudente: Spot 1.0x sin apalancamiento
+    """
+    data = _validate_ohlcv_columns(df)
+    eff_slippage, eff_commission = _resolve_friction_bps(data, slippage_bps, commission_bps)
+    # Si no vienen en el DataFrame y no se sobreescriben, fijar 10 bps comm y 5 bps slip (30 bps RT)
+    if slippage_bps is None and ("slippage_bps" not in data.columns or data["slippage_bps"].dropna().empty):
+        eff_slippage = 5.0
+    if commission_bps is None and ("commission_bps" not in data.columns or data["commission_bps"].dropna().empty):
+        eff_commission = 10.0
+    cost_per_side = (eff_slippage + eff_commission) / 10000.0
+
+    shift_bars = 1 + max(0, int(extra_latency_bars))
+    atr_p = max(3, _safe_int(atr_period, 14))
+    trend_p = max(10, _safe_int(sma_trend_period, 50))
+    exit_p = max(2, _safe_int(sma_exit_period, 5))
+    th = _safe_float(threshold, 1.0)
+    hard_stop_mult = _safe_float(hard_stop_atr_mult, 2.5)
+
+    high = data["high"].astype(float)
+    low = data["low"].astype(float)
+    close = data["close"].astype(float)
+    open_p = data["open"].astype(float)
+
+    prev_close = close.shift(1)
+    tr = pd.concat([
+        high - low,
+        (high - prev_close).abs(),
+        (low - prev_close).abs(),
+    ], axis=1).max(axis=1)
+    atr = tr.rolling(atr_p, min_periods=atr_p).mean()
+    atr_pct = (atr / close.replace(0.0, np.nan)) * 100.0
+
+    ret_3d_pct = close.pct_change(3) * 100.0
+    impulso_norm = ret_3d_pct / atr_pct.replace(0.0, np.nan)
+    sma_trend = close.rolling(trend_p, min_periods=trend_p).mean()
+    sma_exit = close.rolling(exit_p, min_periods=exit_p).mean()
+
+    # Señales causales al cierre t-1 para ejecutar en la apertura t
+    sig_imp = impulso_norm.shift(shift_bars)
+    sig_macro = (close > sma_trend).shift(shift_bars).fillna(False)
+    sig_atr = atr.shift(shift_bars)
+    dow = data.index.day_of_week if isinstance(data.index, pd.DatetimeIndex) else pd.Series(0, index=data.index)
+
+    n = len(data)
+    opens_arr = open_p.to_numpy(dtype=float)
+    highs_arr = high.to_numpy(dtype=float)
+    lows_arr = low.to_numpy(dtype=float)
+    closes_arr = close.to_numpy(dtype=float)
+    sma_exit_arr = sma_exit.to_numpy(dtype=float)
+    sig_imp_arr = sig_imp.to_numpy(dtype=float)
+    sig_macro_arr = sig_macro.to_numpy(dtype=bool)
+    sig_atr_arr = sig_atr.to_numpy(dtype=float)
+    dow_arr = np.asarray(dow, dtype=int)
+
+    daily_gross = np.zeros(n, dtype=float)
+    daily_net = np.zeros(n, dtype=float)
+    daily_costs = np.zeros(n, dtype=float)
+    positions = np.zeros(n, dtype=float)
+    raw_signals = np.zeros(n, dtype=float)
+    trade_pnls: List[float] = []
+
+    in_pos = False
+    pos_weight = 0.0
+    entry_price = 0.0
+    stop_price = 0.0
+    trade_entry_equity = 1.0
+    equity = 1.0
+
+    for i in range(n):
+        if not in_pos:
+            cond_imp = sig_imp_arr[i] >= th if not np.isnan(sig_imp_arr[i]) else False
+            cond_cal = (dow_arr[i] < 5) if solo_habiles else True
+            cond_macro = sig_macro_arr[i]
+
+            if cond_imp and cond_cal and cond_macro:
+                raw_signals[i] = 1.0
+                entry_price = opens_arr[i]
+                atr_val = max(sig_atr_arr[i], 1e-6) if not np.isnan(sig_atr_arr[i]) else max(entry_price * 0.02, 1e-6)
+
+                # Spot 1.0x sin apalancamiento (1% riesgo por ATR capado a 1.0x)
+                pos_weight = min((0.01 * entry_price) / atr_val, 1.0) if atr_val > 0 else 1.0
+                stop_price = entry_price - hard_stop_mult * atr_val
+                trade_entry_equity = equity
+
+                entry_cost = pos_weight * cost_per_side
+                positions[i] = pos_weight
+
+                # Verificar Hard Stop intradía en la misma vela de entrada
+                if lows_arr[i] <= stop_price:
+                    exit_p = min(opens_arr[i], stop_price)
+                    gross_r = pos_weight * ((exit_p - entry_price) / entry_price) if entry_price > 0 else 0.0
+                    exit_cost = pos_weight * cost_per_side
+                    net_r = gross_r - entry_cost - exit_cost
+                    daily_gross[i] = gross_r
+                    daily_costs[i] = entry_cost + exit_cost
+                    daily_net[i] = net_r
+                    equity *= (1.0 + net_r)
+                    trade_pnls.append(equity / trade_entry_equity - 1.0)
+                    in_pos = False
+                else:
+                    gross_r = pos_weight * ((closes_arr[i] - entry_price) / entry_price) if entry_price > 0 else 0.0
+                    exit_struct = closes_arr[i] < sma_exit_arr[i] if not np.isnan(sma_exit_arr[i]) else False
+                    exit_cost = (pos_weight * cost_per_side) if exit_struct else 0.0
+                    net_r = gross_r - entry_cost - exit_cost
+                    daily_gross[i] = gross_r
+                    daily_costs[i] = entry_cost + exit_cost
+                    daily_net[i] = net_r
+                    equity *= (1.0 + net_r)
+                    if exit_struct:
+                        trade_pnls.append(equity / trade_entry_equity - 1.0)
+                        in_pos = False
+                    else:
+                        in_pos = True
+        else:
+            prev_close_val = closes_arr[i - 1] if i > 0 else entry_price
+            positions[i] = pos_weight
+
+            # Hard Stop catastrófico intradía
+            if lows_arr[i] <= stop_price:
+                exit_p = min(opens_arr[i], stop_price)
+                gross_r = pos_weight * ((exit_p - prev_close_val) / prev_close_val) if prev_close_val > 0 else 0.0
+                exit_cost = pos_weight * cost_per_side
+                net_r = gross_r - exit_cost
+                daily_gross[i] = gross_r
+                daily_costs[i] = exit_cost
+                daily_net[i] = net_r
+                equity *= (1.0 + net_r)
+                trade_pnls.append(equity / trade_entry_equity - 1.0)
+                in_pos = False
+            else:
+                gross_r = pos_weight * ((closes_arr[i] - prev_close_val) / prev_close_val) if prev_close_val > 0 else 0.0
+                exit_struct = closes_arr[i] < sma_exit_arr[i] if not np.isnan(sma_exit_arr[i]) else False
+                exit_cost = (pos_weight * cost_per_side) if (exit_struct or i == n - 1) else 0.0
+                net_r = gross_r - exit_cost
+                daily_gross[i] = gross_r
+                daily_costs[i] = exit_cost
+                daily_net[i] = net_r
+                equity *= (1.0 + net_r)
+                if exit_struct or i == n - 1:
+                    trade_pnls.append(equity / trade_entry_equity - 1.0)
+                    in_pos = False
+
+    idx = data.index
+    net_s = pd.Series(daily_net, index=idx)
+    eq_curve = 100.0 * (1.0 + net_s).cumprod()
+    open_rets = close.pct_change().fillna(0.0)
+
+    return StrategyBacktestResult(
+        strategy_name="Macro Trend Momentum",
+        raw_signals=pd.Series(raw_signals, index=idx),
+        executed_positions=pd.Series(positions, index=idx),
+        asset_open_returns=open_rets,
+        gross_returns=pd.Series(daily_gross, index=idx),
+        net_returns=net_s,
+        transaction_costs=pd.Series(daily_costs, index=idx),
+        equity_curve=eq_curve,
+        params={
+            "threshold": th,
+            "sma_trend_period": trend_p,
+            "sma_exit_period": exit_p,
+            "hard_stop_atr_mult": hard_stop_mult,
+            "trade_pnls": trade_pnls,
+        },
+    )
+
+
+def cointegrated_pair_spread(
+    df: pd.DataFrame,
+    z_entry: float = 1.8,
+    lookback: int = 20,
+    z_exit: float = 0.0,
+    z_stop: float = 3.2,
+    beta_window: int = 60,
+    secondary_col: str = "secondary_close",
+    slippage_bps: Optional[float] = None,
+    commission_bps: Optional[float] = None,
+    extra_latency_bars: int = 0,
+) -> StrategyBacktestResult:
+    """
+    02. Cointegrated Pair Spread (Arbitraje Estadístico / Reversión a la Media Z-Score).
+
+    Lógica causal:
+      - Si existe columna `secondary_close` (segundo activo del par), calcula un hedge
+        ratio OLS móvil estrictamente causal sobre `beta_window` barras previas:
+        spread_t = ln(P1_t) - beta_t * ln(P2_t).
+      - Si solo se ingresa un activo OHLCV, construye el spread estacionario como
+        residuo logarítmico respecto a su media móvil lenta causal.
+      - Normaliza Z-Score sobre `lookback` barras y opera reversión entre +/- z_entry
+        con salida en equilibrio (z_exit) y stop estructural en +/- z_stop.
+      - Ejecución estricta en apertura siguiente vía backtest_next_open (shift(1)).
+    """
+    data = _validate_ohlcv_columns(df)
+    lb = max(5, _safe_int(lookback, 20))
+    bw = max(lb + 5, _safe_int(beta_window, 60))
+    entry_z = max(0.5, _safe_float(z_entry, 1.8))
+    exit_z = _safe_float(z_exit, 0.0)
+    stop_z = max(entry_z + 0.5, _safe_float(z_stop, 3.2))
+
+    log_p1 = np.log(data["close"].astype(float).clip(lower=1e-9))
+
+    if secondary_col.lower() in data.columns:
+        sec_close = data[secondary_col.lower()].astype(float).clip(lower=1e-9)
+        log_p2 = np.log(sec_close)
+        cov_xy = log_p1.rolling(bw, min_periods=bw).cov(log_p2)
+        var_x = log_p2.rolling(bw, min_periods=bw).var(ddof=1)
+        rolling_beta = (cov_xy / var_x.replace(0.0, np.nan)).clip(lower=0.1, upper=5.0).fillna(1.0)
+        spread = log_p1 - rolling_beta * log_p2
+    else:
+        sec_close = None
+        rolling_beta = None
+        slow_eq = log_p1.rolling(bw, min_periods=lb).mean()
+        spread = log_p1 - slow_eq
+
+    spread_mean = spread.rolling(lb, min_periods=lb).mean()
+    spread_std = spread.rolling(lb, min_periods=lb).std(ddof=1).replace(0.0, np.nan)
+    z_score = ((spread - spread_mean) / spread_std).to_numpy()
+
+    n = len(z_score)
+    raw_sig = np.zeros(n, dtype=float)
+    pos = 0.0
+
+    for t in range(n):
+        z_t = z_score[t]
+        if np.isnan(z_t):
+            raw_sig[t] = 0.0
+            continue
+
+        if pos == 1.0:
+            if z_t >= -float(z_exit) or z_t <= -stop_z:
+                pos = 0.0
+        elif pos == -1.0:
+            if z_t <= float(z_exit) or z_t >= stop_z:
+                pos = 0.0
+        else:
+            if -stop_z < z_t <= -entry_z:
+                pos = 1.0
+            elif entry_z <= z_t < stop_z:
+                pos = -1.0
+
+        raw_sig[t] = pos
+
+    signals = pd.Series(raw_sig, index=data.index, name="cointegrated_spread_signal")
+    bt = backtest_next_open(
+        df=data,
+        raw_signals=signals,
+        strategy_name="Cointegrated Pair Spread",
+        params={"z_entry": entry_z, "lookback": lb, "z_exit": z_exit, "z_stop": stop_z},
+        slippage_bps=slippage_bps,
+        commission_bps=commission_bps,
+        extra_latency_bars=extra_latency_bars,
+    )
+    if sec_close is not None and rolling_beta is not None:
+        # Retorno neto cubierto del par (P1 - beta_t-1 * P2) sincronizado estrictamente open-to-open
+        if "secondary_open" in data.columns and not data["secondary_open"].isna().all():
+            sec_open = data["secondary_open"].astype(float)
+            next_sec_open = sec_open.shift(-1)
+            r2 = (next_sec_open - sec_open) / sec_open.replace(0.0, np.nan)
+            r2 = r2.replace([np.inf, -np.inf], 0.0).fillna(0.0)
+        else:
+            next_sec_c = sec_close.shift(-1)
+            r2 = (next_sec_c - sec_close) / sec_close.replace(0.0, np.nan)
+            r2 = r2.replace([np.inf, -np.inf], 0.0).fillna(0.0)
+        beta_exec = rolling_beta.shift(1 + int(extra_latency_bars)).fillna(1.0)
+        hedged_asset_ret = (bt.asset_open_returns - beta_exec * r2) / (1.0 + beta_exec.abs())
+        gross = bt.executed_positions * hedged_asset_ret
+        net = gross - bt.transaction_costs
+        return StrategyBacktestResult(
+            strategy_name=bt.strategy_name,
+            raw_signals=bt.raw_signals,
+            executed_positions=bt.executed_positions,
+            asset_open_returns=hedged_asset_ret,
+            gross_returns=gross,
+            net_returns=net,
+            transaction_costs=bt.transaction_costs,
+            equity_curve=(1.0 + net).cumprod() * 100.0,
+            params=bt.params,
+        )
+    return bt
+
+
+def curve_fitted_trap(
+    df: pd.DataFrame,
+    fast_ema: float = 7.0,
+    rsi_thresh: float = 53.0,
+    rsi_period: int = 5,
+    slippage_bps: Optional[float] = None,
+    commission_bps: Optional[float] = None,
+    extra_latency_bars: int = 0,
+) -> StrategyBacktestResult:
+    """
+    03. Curve-Fitted Trap (Estrategia Hiper-Parametrizada de Alta Rotación).
+
+    Traduce fielmente la lógica de una estrategia sobre-parametrizada de corto plazo:
+      - Cruce de EMAs ultracortas (`fast_ema` vs `fast_ema + 3`)
+      - Ventana estrecha y frágil de RSI(5) alrededor de `rsi_thresh`
+      - Filtro microestructural de cuerpo de vela y momentum de 2 barras
+    No contiene ningún hardcode de retornos ni bifurcación In-Sample/OOS artificial:
+    opera estrictamente con shift(1) en apertura siguiente, exhibiendo de forma natural
+    alta rotación y sensibilidad extrema ante perturbaciones de +/-5% o cambio de régimen.
+    """
+    data = _validate_ohlcv_columns(df)
+    f_len = max(2, _safe_int(fast_ema, 7))
+    s_len = f_len + 3
+    r_len = max(3, _safe_int(rsi_period, 5))
+    r_cut = _safe_float(rsi_thresh, 53.0)
+
+    close = data["close"].astype(float)
+    open_p = data["open"].astype(float)
+    high = data["high"].astype(float)
+    low = data["low"].astype(float)
+
+    ema_fast = close.ewm(span=f_len, adjust=False).mean()
+    ema_slow = close.ewm(span=s_len, adjust=False).mean()
+
+    delta = close.diff()
+    gain = delta.clip(lower=0.0).ewm(alpha=1.0 / r_len, adjust=False).mean()
+    loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / r_len, adjust=False).mean()
+    rs = gain / loss.replace(0.0, np.nan)
+    rsi = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
+
+    bar_range = (high - low).replace(0.0, np.nan)
+    body_ratio = ((close - open_p) / bar_range).fillna(0.0)
+    ret_2 = close.pct_change(2).fillna(0.0)
+
+    long_cond = (
+        (ema_fast > ema_slow)
+        & (rsi >= r_cut)
+        & (rsi <= min(95.0, r_cut + 9.0))
+        & (body_ratio > 0.12)
+        & (ret_2 > 0.0)
+    ).astype(bool)
+    short_cond = (
+        (ema_fast < ema_slow)
+        & (rsi <= (100.0 - r_cut))
+        & (rsi >= max(5.0, (100.0 - r_cut) - 9.0))
+        & (body_ratio < -0.12)
+        & (ret_2 < 0.0)
+    ).astype(bool)
+
+    signals = pd.Series(0.0, index=data.index, name="curve_fitted_trap_signal")
+    signals = signals.where(~long_cond, 1.0)
+    signals = signals.where(~short_cond, -1.0)
+    signals.iloc[: max(s_len, r_len) + 1] = 0.0
+
+    return backtest_next_open(
+        df=data,
+        raw_signals=signals,
+        strategy_name="Curve-Fitted Trap",
+        params={"fast_ema": f_len, "rsi_thresh": r_cut, "rsi_period": r_len},
+        slippage_bps=slippage_bps,
+        commission_bps=commission_bps,
+        extra_latency_bars=extra_latency_bars,
+    )
+
+
+def random_walk_control(
+    df: pd.DataFrame,
+    lookback: int = 20,
+    band_threshold: float = 2.0,
+    seed: int = 42,
+    slippage_bps: Optional[float] = None,
+    commission_bps: Optional[float] = None,
+    extra_latency_bars: int = 0,
+) -> StrategyBacktestResult:
+    """
+    04. Random Walk Control (Benchmark Nulo de Control Sin Capacidad Predictiva).
+
+    Mantiene una frecuencia de muestreo equivalente usando señales aleatorias
+    deterministas (0, +1, -1) activadas por eventos de volatilidad sin sesgo direccional,
+    ejecutadas estrictamente al open siguiente con shift(1). Sirve como control
+    negativo obligatorio frente al Test del Mono y métricas de costos reales.
+    """
+    data = _validate_ohlcv_columns(df)
+    lb = max(5, _safe_int(lookback, 20))
+    thresh = max(0.5, _safe_float(band_threshold, 2.0))
+    seed_val = _safe_int(seed, 42)
+
+    close = data["close"].astype(float)
+    ret = close.pct_change().fillna(0.0)
+    vol = ret.rolling(lb, min_periods=lb).std(ddof=1).replace(0.0, np.nan)
+    norm_move = (ret.abs() / vol).fillna(0.0).to_numpy()
+
+    rng = np.random.default_rng(int(seed))
+    directions = rng.choice([-1.0, 1.0], size=len(data))
+
+    raw_sig = np.zeros(len(data), dtype=float)
+    hold_counter = 0
+    current_dir = 0.0
+    hold_len = max(2, lb // 4)
+
+    for t in range(lb, len(data)):
+        if hold_counter > 0:
+            raw_sig[t] = current_dir
+            hold_counter -= 1
+        elif norm_move[t] > (thresh * 0.45):
+            current_dir = float(directions[t])
+            raw_sig[t] = current_dir
+            hold_counter = hold_len
+
+    signals = pd.Series(raw_sig, index=data.index, name="random_walk_control_signal")
+    return backtest_next_open(
+        df=data,
+        raw_signals=signals,
+        strategy_name="Random Walk Control",
+        params={"lookback": lb, "band_threshold": thresh, "seed": seed},
+        slippage_bps=slippage_bps,
+        commission_bps=commission_bps,
+        extra_latency_bars=extra_latency_bars,
+    )
+
+
+def mean_reversion_rsi2_connors(
+    df: pd.DataFrame,
+    rsi_threshold: float = 10.0,
+    rsi_period: int = 2,
+    sma_trend_period: int = 200,
+    sma_exit_period: int = 5,
+    hard_stop_atr_mult: float = 2.5,
+    slippage_bps: Optional[float] = None,
+    commission_bps: Optional[float] = None,
+    extra_latency_bars: int = 0,
+) -> StrategyBacktestResult:
+    """Mean Reversion RSI(2) - Larry Connors (Long Only)."""
+    data = _validate_ohlcv_columns(df)
+    eff_slip, eff_comm = _resolve_friction_bps(data, slippage_bps, commission_bps)
+    cost_per_side = (eff_slip + eff_comm) / 10000.0
+    shift_bars = 1 + int(extra_latency_bars)
+    
+    close = data["close"].astype(float)
+    open_p = data["open"].astype(float)
+    high = data["high"].astype(float)
+    low = data["low"].astype(float)
+
+    rsi_th = _safe_float(rsi_threshold, 10.0)
+    rsi_p = _safe_int(rsi_period, 2)
+    sma_tr = _safe_int(sma_trend_period, 200)
+    sma_ex = _safe_int(sma_exit_period, 5)
+
+    delta = close.diff()
+    gain = delta.clip(lower=0.0).ewm(alpha=1.0 / rsi_p, adjust=False).mean()
+    loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / rsi_p, adjust=False).mean()
+    rs = gain / loss.replace(0.0, np.nan)
+    rsi = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
+
+    sma_trend = close.rolling(sma_tr, min_periods=sma_tr).mean()
+    sma_exit = close.rolling(sma_ex, min_periods=sma_ex).mean()
+
+    tr = pd.concat([high - low, (high - close.shift(1)).abs(), (low - close.shift(1)).abs()], axis=1).max(axis=1)
+    atr = tr.rolling(14, min_periods=14).mean()
+
+    long_cond = ((rsi < rsi_th) & (close > sma_trend)).astype(bool)
+    long_signals = long_cond.shift(shift_bars).fillna(False).astype(bool)
+
+    signals = pd.Series(0.0, index=data.index)
+    signals = signals.where(~long_signals, 1.0)
+
+    return backtest_next_open(
+        df=data,
+        raw_signals=signals,
+        strategy_name="Mean Reversion RSI(2) - Larry Connors (Long Only)",
+        params={"rsi_threshold": rsi_threshold, "rsi_period": rsi_period, "sma_trend_period": sma_trend_period, "sma_exit_period": sma_exit_period},
+        slippage_bps=slippage_bps,
+        commission_bps=commission_bps,
+        extra_latency_bars=extra_latency_bars,
+    )
+
+
+
+def custom_rule_strategy(
+    df: pd.DataFrame,
+    rule_text: str = "RSI < 30 and Close > SMA(200)",
+    custom_name: str = "Estrategia Custom",
+    rsi_thresh: float = 30.0,
+    rsi_period: int = 14,
+    sma_trend: int = 200,
+    sma_exit: int = 10,
+    slippage_bps: Optional[float] = None,
+    commission_bps: Optional[float] = None,
+    extra_latency_bars: int = 0,
+) -> StrategyBacktestResult:
+    """Estrategia Personalizada con Regla en Lenguaje Natural e Indicadores Dinámicos."""
+    data = _validate_ohlcv_columns(df)
+    close = data["close"].astype(float)
+    
+    rsi_t = _safe_float(rsi_thresh, 30.0)
+    rsi_p = _safe_int(rsi_period, 14)
+    sma_tr = _safe_int(sma_trend, 200)
+    sma_ex = _safe_int(sma_exit, 10)
+
+    delta = close.diff()
+    gain = delta.clip(lower=0.0).ewm(alpha=1.0 / rsi_p, adjust=False).mean()
+    loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / rsi_p, adjust=False).mean()
+    rs = gain / loss.replace(0.0, np.nan)
+    rsi = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
+    
+    sma_val = close.rolling(sma_tr, min_periods=sma_tr).mean()
+    
+    rule_lower = rule_text.lower()
+    if "sobreventa" in rule_lower or "rsi" in rule_lower and "<" in rule_lower:
+        long_cond = (rsi < rsi_t) & (close > sma_val)
+    elif "cruce" in rule_lower or "momentum" in rule_lower:
+        fast_ema = close.ewm(span=7, adjust=False).mean()
+        slow_ema = close.ewm(span=21, adjust=False).mean()
+        long_cond = (fast_ema > slow_ema) & (close > sma_val)
+    else:
+        long_cond = (close > sma_val) & (rsi < 50.0)
+    long_cond = long_cond.astype(bool)
+        
+    signals = pd.Series(0.0, index=data.index)
+    signals = signals.where(~long_cond, 1.0)
+    
+    return backtest_next_open(
+        df=data,
+        raw_signals=signals,
+        strategy_name=custom_name,
+        params={"rule_text": rule_text, "rsi_thresh": rsi_thresh, "rsi_period": rsi_period, "sma_trend": sma_trend, "sma_exit": sma_exit},
+        slippage_bps=slippage_bps,
+        commission_bps=commission_bps,
+        extra_latency_bars=extra_latency_bars,
+    )
+
