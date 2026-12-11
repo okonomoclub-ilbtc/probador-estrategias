@@ -454,42 +454,12 @@ with tab1:
            - **Semáforo DSR:** 🟢 Aprobada (rendimiento genuino), 🟡 Marginal (precaución) o 🔴 Descartada (explicable por azar).
            - **Test del Mono (White's Reality Check):** Evalúa si la estrategia supera a 1,000 permutaciones aleatorias (p-value < 0.05).
            - **Exponente de Hurst ($H$):** Mide la estructura fractal del activo (tendencial $H > 0.55$, reversión a la media $H < 0.45$, o ruido $H \approx 0.50$).
+           - **WFER (Walk-Forward Efficiency Ratio):** Mide si la ventaja estadística se mantiene fuera de muestra (se exige >= 50%).
+           - **CPCV (Combinatorial Purged Cross-Validation):** Valida la consistencia en múltiples particiones cruzadas sin filtración de datos futuros (look-ahead bias).
 
         4. **Cómo Usar el Re-Testeo y Descargar el Código Pine Script / Manual:**
            - Utiliza el **Diagnóstico de Rescate y Re-Testeo** para aplicar ajustes guiados anti-overfitting y re-evaluar con penalización de ensayos.
            - Si la estrategia supera los filtros (🟢 o 🟡), genera y descarga la **Ficha Técnica Operativa (.md)** y el **Código Pine Script v5 (.pine)** para TradingView.
-        """)
-
-    with st.expander("📘 Manual de Funcionamiento del Laboratorio", expanded=False):
-        st.markdown(r"""
-        ### Bienvenido a QuantLab Institutional – Laboratorio Cuantitativo No-Code
-    
-        Este laboratorio realiza una **auditoría forense completa** a estrategias de trading cuantitativo para separar las ventajas estadísticas reales (*Institutional Alpha*) del ruido y del sobreajuste (*overfitting* / minería de datos).
-    
-        #### 📋 Cómo Usar la App
-        1. **Configuración en el Sidebar:** 
-           - Seleccione la clase de activo (*Crypto, Equities, Commodities / Spread, Synthetic Noise*), el símbolo/par y la temporalidad.
-           - Asigne un **Nombre a la Estrategia** personalizado.
-           - Configure los parámetros específicos de la estrategia elegida y los ensayos DSR ($N$).
-           - Ajuste la gestión de capital y los costos de transacción opcionales.
-        2. **Ejecución:** Pulse el botón **🚀 EJECUTAR AUDITORÍA INSTITUCIONAL**.
-        3. **Interpretación y Despliegue:** Analice el dictamen institucional, el semáforo DSR y, si la estrategia es aprobada (🟢 o 🟡), descargue tanto el Manual Operativo de la Estrategia (.md) como el Código de Ejecución en Pine Script v5 para TradingView.
-    
-        ---
-    
-        #### 🚦 Qué Significa el Semáforo DSR (Deflated Sharpe Ratio)
-        El **Deflated Sharpe Ratio (DSR)** de López de Prado y Bailey corrige el problema fundamental de la minería de datos en backtesting: cuanto más configuraciones o ensayos ($N$) se prueban, mayor es la probabilidad de encontrar un Sharpe alto por pura casualidad estocástica.
-        - **🟢 APROBADA:** La estrategia demuestra un rendimiento genuino que sobrevive a la penalización por múltiples ensayos.
-        - **🟡 MARGINAL:** Rendimiento aceptable pero cercano al límite de significancia estadística; requiere precaución o optimización adicional.
-        - **🔴 DESCARTADA:** El Sharpe observado es explicable por azar o sobreajuste (minería de datos). La app bloquea la generación de entregables de despliegue.
-    
-        ---
-    
-        #### 🔍 Cómo Interpretar el Dictamen Institucional
-        - **Test del Mono / White's Reality Check:** Evalúa 1,000 permutaciones bootstrap para comprobar si la estrategia supera a estrategias aleatorias.
-        - **Análisis de Régimen Fractal (Hurst & Ornstein-Uhlenbeck):** Mide si el activo es tendencial ($H > 0.55$), de reversión a la media ($H < 0.45$) o ruido ($H \approx 0.50$).
-        - **WFER (Walk-Forward Efficiency Ratio):** Mide la robustez fuera de muestra (exigido $\ge 50\%$).
-        - **CPCV (Combinatorial Purged Cross-Validation):** Valida la consistencia en múltiples caminos cruzados sin filtración de datos futuros (*look-ahead bias*).
         """)
 
     if not run_audit:
