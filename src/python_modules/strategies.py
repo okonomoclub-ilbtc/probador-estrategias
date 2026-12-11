@@ -125,14 +125,16 @@ def backtest_next_open(
     slippage_bps: Optional[float] = None,
     commission_bps: Optional[float] = None,
     extra_latency_bars: int = 0,
+    already_shifted: bool = False,
 ) -> StrategyBacktestResult:
     """
     Motor de ejecución vectorizado en la APERTURA de la barra siguiente (shift(1)).
 
     Flujo temporal estricto (cero look-ahead bias):
       1. Al cierre de la barra t, el algoritmo produce raw_signals[t] ∈ {-1, 0, +1}.
-      2. La orden se ejecuta al precio de apertura de la barra t + 1 + extra_latency_bars:
-         executed_positions[k] = raw_signals.shift(1 + extra_latency_bars)[k].
+      2. La orden se ejecuta al precio de apertura de la barra t + 1 + extra_latency_bars
+         (cuando already_shifted=False). Si already_shifted=True, se asume que las señales
+         ya fueron desplazadas causalmente.
       3. Una posición mantenida durante la barra k (entrada en open[k]) captura el
          retorno open-to-open: (open[k+1] - open[k]) / open[k].
       4. En la última barra disponible (donde open[N] no existe), el retorno abierto
@@ -146,9 +148,12 @@ def backtest_next_open(
     eff_slippage, eff_commission = _resolve_friction_bps(data, slippage_bps, commission_bps)
     signals = pd.Series(raw_signals, index=data.index, dtype=float).fillna(0.0).clip(-1.0, 1.0)
 
-    # Desplazamiento obligatorio de ejecución a la apertura siguiente: shift(1 + latencia)
-    total_shift = 1 + int(extra_latency_bars)
-    executed_positions = signals.shift(total_shift).fillna(0.0)
+    # Desplazamiento obligatorio de ejecución a la apertura siguiente: shift(1 + latencia) si no viene desplazado
+    if already_shifted:
+        executed_positions = signals.fillna(0.0)
+    else:
+        total_shift = 1 + int(extra_latency_bars)
+        executed_positions = signals.shift(total_shift).fillna(0.0)
 
     opens = data["open"].astype(float)
     closes = data["close"].astype(float)
@@ -245,11 +250,17 @@ def macro_trend_momentum(
     sma_trend = close.rolling(trend_p, min_periods=trend_p).mean()
     sma_exit = close.rolling(exit_p, min_periods=exit_p).mean()
 
-    # Señales causales al cierre t-1 para ejecutar en la apertura t
-    sig_imp = impulso_norm.shift(shift_bars)
-    sig_macro = (close > sma_trend).shift(shift_bars).fillna(False)
-    sig_atr = atr.shift(shift_bars)
     dow = data.index.day_of_week if isinstance(data.index, pd.DatetimeIndex) else pd.Series(0, index=data.index)
+
+    # Señales evaluadas estrictamente al cierre de la barra t (sin shift interno previo)
+    cond_imp = (impulso_norm >= th).fillna(False)
+    cond_cal = (dow.lt(5) if isinstance(dow, pd.Series) else pd.Series(dow, index=data.index).lt(5)) if solo_habiles else pd.Series(True, index=data.index)
+    cond_macro = (close > sma_trend).fillna(False)
+
+    raw_signals_series = pd.Series(0.0, index=data.index, dtype=float)
+    raw_signals_series[cond_imp & cond_cal & cond_macro] = 1.0
+
+    executed_positions_series = raw_signals_series.shift(shift_bars).fillna(0.0)
 
     n = len(data)
     opens_arr = open_p.to_numpy(dtype=float)
@@ -257,16 +268,13 @@ def macro_trend_momentum(
     lows_arr = low.to_numpy(dtype=float)
     closes_arr = close.to_numpy(dtype=float)
     sma_exit_arr = sma_exit.to_numpy(dtype=float)
-    sig_imp_arr = sig_imp.to_numpy(dtype=float)
-    sig_macro_arr = sig_macro.to_numpy(dtype=bool)
-    sig_atr_arr = sig_atr.to_numpy(dtype=float)
-    dow_arr = np.asarray(dow, dtype=int)
+    atr_arr = atr.to_numpy(dtype=float)
+    exec_pos_arr = executed_positions_series.to_numpy(dtype=float)
 
     daily_gross = np.zeros(n, dtype=float)
     daily_net = np.zeros(n, dtype=float)
     daily_costs = np.zeros(n, dtype=float)
     positions = np.zeros(n, dtype=float)
-    raw_signals = np.zeros(n, dtype=float)
     trade_pnls: List[float] = []
 
     in_pos = False
@@ -278,14 +286,9 @@ def macro_trend_momentum(
 
     for i in range(n):
         if not in_pos:
-            cond_imp = sig_imp_arr[i] >= th if not np.isnan(sig_imp_arr[i]) else False
-            cond_cal = (dow_arr[i] < 5) if solo_habiles else True
-            cond_macro = sig_macro_arr[i]
-
-            if cond_imp and cond_cal and cond_macro:
-                raw_signals[i] = 1.0
+            if exec_pos_arr[i] > 0.0:
                 entry_price = opens_arr[i]
-                atr_val = max(sig_atr_arr[i], 1e-6) if not np.isnan(sig_atr_arr[i]) else max(entry_price * 0.02, 1e-6)
+                atr_val = max(atr_arr[i], 1e-6) if not np.isnan(atr_arr[i]) else max(entry_price * 0.02, 1e-6)
 
                 # Spot 1.0x sin apalancamiento (1% riesgo por ATR capado a 1.0x)
                 pos_weight = min((0.01 * entry_price) / atr_val, 1.0) if atr_val > 0 else 1.0
@@ -357,8 +360,8 @@ def macro_trend_momentum(
 
     return StrategyBacktestResult(
         strategy_name="Macro Trend Momentum",
-        raw_signals=pd.Series(raw_signals, index=idx),
-        executed_positions=pd.Series(positions, index=idx),
+        raw_signals=raw_signals_series,
+        executed_positions=executed_positions_series,
         asset_open_returns=open_rets,
         gross_returns=pd.Series(daily_gross, index=idx),
         net_returns=net_s,
@@ -632,12 +635,8 @@ def mean_reversion_rsi2_connors(
 ) -> StrategyBacktestResult:
     """Mean Reversion RSI(2) - Larry Connors (Long Only)."""
     data = _validate_ohlcv_columns(df)
-    eff_slip, eff_comm = _resolve_friction_bps(data, slippage_bps, commission_bps)
-    cost_per_side = (eff_slip + eff_comm) / 10000.0
-    shift_bars = 1 + int(extra_latency_bars)
     
     close = data["close"].astype(float)
-    open_p = data["open"].astype(float)
     high = data["high"].astype(float)
     low = data["low"].astype(float)
 
@@ -655,14 +654,10 @@ def mean_reversion_rsi2_connors(
     sma_trend = close.rolling(sma_tr, min_periods=sma_tr).mean()
     sma_exit = close.rolling(sma_ex, min_periods=sma_ex).mean()
 
-    tr = pd.concat([high - low, (high - close.shift(1)).abs(), (low - close.shift(1)).abs()], axis=1).max(axis=1)
-    atr = tr.rolling(14, min_periods=14).mean()
-
     long_cond = ((rsi < rsi_th) & (close > sma_trend)).astype(bool)
-    long_signals = long_cond.shift(shift_bars).fillna(False).astype(bool)
 
-    signals = pd.Series(0.0, index=data.index)
-    signals = signals.where(~long_signals, 1.0)
+    signals = pd.Series(0.0, index=data.index, dtype=float)
+    signals[long_cond] = 1.0
 
     return backtest_next_open(
         df=data,
@@ -672,6 +667,7 @@ def mean_reversion_rsi2_connors(
         slippage_bps=slippage_bps,
         commission_bps=commission_bps,
         extra_latency_bars=extra_latency_bars,
+        already_shifted=False,
     )
 
 
@@ -716,8 +712,8 @@ def custom_rule_strategy(
         long_cond = (close > sma_val) & (rsi < 50.0)
     long_cond = long_cond.astype(bool)
         
-    signals = pd.Series(0.0, index=data.index)
-    signals = signals.where(~long_cond, 1.0)
+    signals = pd.Series(0.0, index=data.index, dtype=float)
+    signals[long_cond] = 1.0
     
     return backtest_next_open(
         df=data,
@@ -727,5 +723,6 @@ def custom_rule_strategy(
         slippage_bps=slippage_bps,
         commission_bps=commission_bps,
         extra_latency_bars=extra_latency_bars,
+        already_shifted=False,
     )
 
