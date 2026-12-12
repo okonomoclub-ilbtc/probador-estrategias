@@ -442,8 +442,18 @@ def parameter_robustness_matrix(
     periods_yr = estimate_periods_per_year(df.index, asset_class=ac) if isinstance(df.index, pd.DatetimeIndex) else 252.0
     perturbations = [-0.15, -0.10, -0.05, 0.0, 0.05, 0.10, 0.15]
 
-    p1_base_val = float(param1_base[0]) if isinstance(param1_base, (list, tuple)) else float(param1_base)
-    p2_base_val = float(param2_base[0]) if isinstance(param2_base, (list, tuple)) else float(param2_base)
+    def _safe_float_param(val, default=1.0):
+        if val is None or isinstance(val, (str, bool)):
+            return default
+        try:
+            if isinstance(val, (list, tuple)):
+                val = val[0] if len(val) > 0 else default
+            return float(val)
+        except Exception:
+            return default
+
+    p1_base_val = _safe_float_param(param1_base, 30.0)
+    p2_base_val = _safe_float_param(param2_base, 200.0)
 
     base_bt = strategy_fn(
         df,

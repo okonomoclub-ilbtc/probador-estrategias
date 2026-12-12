@@ -7,6 +7,7 @@ Ejecución: streamlit run app_probador.py
 from typing import Any
 import sys
 import os
+import traceback
 from pathlib import Path
 
 def _resolve_friction_bps(*args, **kwargs) -> float:
@@ -500,8 +501,8 @@ with tab1:
     else:
         strategy_fn = STRATEGY_MAP.get(strategy_name, macro_trend_momentum)
 
-    param_items = list(strategy_kwargs.items())
-    robust_param1 = param_items[0] if param_items else ("threshold", 1.0)
+    param_items = [item for item in strategy_kwargs.items() if not isinstance(item[1], (str, bool)) and item[0] not in ("rule_text", "custom_name", "seed")]
+    robust_param1 = param_items[0] if param_items else ("rsi_thresh", 30.0)
     robust_param2 = param_items[1] if len(param_items) > 1 else robust_param1
     param_grid = build_param_grid(strategy_kwargs)
 
@@ -516,7 +517,8 @@ with tab1:
                 robust_param2=robust_param2,
             )
         except Exception as e:
-            st.error(f"❌ Error en auditoría: {e}")
+            tb_str = traceback.format_exc()
+            st.error(f"❌ Error en auditoría: {e}\n```python\n{tb_str}\n```")
             st.stop()
 
     # Cálculo de Max Drawdown y recalibración de DSR con ensayos efectivos (penalizados si hubo retest)
