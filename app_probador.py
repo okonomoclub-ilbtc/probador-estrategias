@@ -319,10 +319,10 @@ with st.sidebar.container():
         custom_rule_text = st.sidebar.text_area("Regla en Lenguaje Natural", value="Comprar cuando RSI(14) < 30 y Cerrar cuando Precio > SMA(10)", key="custom_rule_input")
         strategy_kwargs["rule_text"] = custom_rule_text
         strategy_kwargs["custom_name"] = custom_strategy_name
-        strategy_kwargs["rsi_thresh"] = st.sidebar.number_input("RSI Threshold Custom", 10.0, 50.0, 30.0, 1.0, key="custom_rsi_thresh")
-        strategy_kwargs["rsi_period"] = st.sidebar.number_input("RSI Period Custom", 2, 30, 14, 1, key="custom_rsi_period")
-        strategy_kwargs["sma_trend"] = st.sidebar.number_input("SMA Tendencia Custom", 10, 300, 200, 1, key="custom_sma_trend")
-        strategy_kwargs["sma_exit"] = st.sidebar.number_input("SMA Salida Custom", 2, 50, 10, 1, key="custom_sma_exit")
+        strategy_kwargs["rsi_thresh"] = st.sidebar.number_input("RSI Threshold Custom (0 = Desactivado)", min_value=0.0, max_value=50.0, value=30.0, step=1.0, key="custom_rsi_thresh")
+        strategy_kwargs["rsi_period"] = st.sidebar.number_input("RSI Period Custom (0 = Desactivado)", min_value=0, max_value=30, value=14, step=1, key="custom_rsi_period")
+        strategy_kwargs["sma_trend"] = st.sidebar.number_input("SMA Tendencia Custom (0 = Desactivado)", min_value=0, max_value=300, value=200, step=1, key="custom_sma_trend")
+        strategy_kwargs["sma_exit"] = st.sidebar.number_input("SMA Salida Custom (0 = Desactivado)", min_value=0, max_value=50, value=10, step=1, key="custom_sma_exit")
     else:
         custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia", value="Random Walk Control", key="random_name_input")
         st.sidebar.markdown("**Parámetros Control Nulo**")
@@ -423,15 +423,17 @@ def _get_scalar_val(val: Any, default: float) -> float:
 def build_param_grid(base_kwargs: dict) -> dict:
     grid = {}
     for k, v in base_kwargs.items():
+        if k in ("rule_text", "custom_name", "seed"):
+            continue
         scalar_v = _get_scalar_val(v, 1.0)
-        if isinstance(v, (int, float, list, tuple)) and k not in ("seed",):
+        if isinstance(v, (int, float, list, tuple)):
             if isinstance(v, int) or (isinstance(v, (list, tuple)) and isinstance(v[0], int)):
                 step = max(1, int(abs(scalar_v) * 0.2))
                 int_v = int(round(scalar_v))
-                grid[k] = [max(1, int_v - 2*step), max(1, int_v - step), int_v, int_v + step, int_v + 2*step]
+                grid[k] = [max(0, int_v - 2*step), max(0, int_v - step), int_v, int_v + step, int_v + 2*step]
             else:
                 step = abs(scalar_v) * 0.2
-                grid[k] = [round(scalar_v - 2*step, 3), round(scalar_v - step, 3), round(scalar_v, 3), round(scalar_v + step, 3), round(scalar_v + 2*step, 3)]
+                grid[k] = [round(max(0.0, scalar_v - 2*step), 3), round(max(0.0, scalar_v - step), 3), round(scalar_v, 3), round(scalar_v + step, 3), round(scalar_v + 2*step, 3)]
     return grid
 
 tab1, tab2 = st.tabs(["🔬 Laboratorio de Reglas y Backtest", "📂 Auditar CSV Externo (TradingView / MT5)"])

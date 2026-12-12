@@ -684,37 +684,114 @@ def custom_rule_strategy(
     commission_bps: Optional[float] = None,
     extra_latency_bars: int = 0,
 ) -> StrategyBacktestResult:
-    """Estrategia Personalizada con Regla en Lenguaje Natural e Indicadores Dinámicos."""
+    """Estrategia Personalizada con Regla en Lenguaje Natural e Indicadores Dinámicos (0 = Desactivado)."""
     data = _validate_ohlcv_columns(df)
     close = data["close"].astype(float)
-    
+    high = data["high"].astype(float)
+    low = data["low"].astype(float)
+    volume = data["volume"].astype(float) if "volume" in data.columns else pd.Series(1.0, index=data.index)
+
     rsi_t = _safe_float(rsi_thresh, 30.0)
     rsi_p = _safe_int(rsi_period, 14)
     sma_tr = _safe_int(sma_trend, 200)
     sma_ex = _safe_int(sma_exit, 10)
 
-    delta = close.diff()
-    gain = delta.clip(lower=0.0).ewm(alpha=1.0 / rsi_p, adjust=False).mean()
-    loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / rsi_p, adjust=False).mean()
-    rs = gain / loss.replace(0.0, np.nan)
-    rsi = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
-    
-    sma_val = close.rolling(sma_tr, min_periods=sma_tr).mean()
-    
-    rule_lower = rule_text.lower()
-    if "sobreventa" in rule_lower or "rsi" in rule_lower and "<" in rule_lower:
-        long_cond = (rsi < rsi_t) & (close > sma_val)
-    elif "cruce" in rule_lower or "momentum" in rule_lower:
-        fast_ema = close.ewm(span=7, adjust=False).mean()
-        slow_ema = close.ewm(span=21, adjust=False).mean()
-        long_cond = (fast_ema > slow_ema) & (close > sma_val)
-    else:
-        long_cond = (close > sma_val) & (rsi < 50.0)
+    rule_lower = rule_text.lower() if rule_text else ""
+
+    use_rsi = (rsi_p > 0 and rsi_t > 0) or ("rsi" in rule_lower and (rsi_p > 0 or rsi_t > 0))
+    rsi = None
+    if use_rsi:
+        eff_rsi_p = rsi_p if rsi_p > 0 else 14
+        delta = close.diff()
+        gain = delta.clip(lower=0.0).ewm(alpha=1.0 / eff_rsi_p, adjust=False).mean()
+        loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / eff_rsi_p, adjust=False).mean()
+        rs = gain / loss.replace(0.0, np.nan)
+        rsi = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
+
+    use_sma_trend = (sma_tr > 0) or ("sma" in rule_lower or "ema" in rule_lower or "tendencia" in rule_lower)
+    sma_val = None
+    if use_sma_trend and sma_tr > 0:
+        sma_val = close.rolling(sma_tr, min_periods=sma_tr).mean()
+
+    long_conditions = []
+
+    import re
+    if use_rsi and rsi is not None:
+        eff_rsi_t = rsi_t if rsi_t > 0 else 30.0
+        rsi_match = re.search(r'rsi\s*\(?\s*(\d*)\s*\)?\s*(<|>|<=|>=)\s*([\d\.]+)', rule_lower)
+        if rsi_match:
+            op = rsi_match.group(2)
+            thresh_val = float(rsi_match.group(3))
+            if op == '<':
+                long_conditions.append(rsi < thresh_val)
+            elif op == '>':
+                long_conditions.append(rsi > thresh_val)
+            elif op == '<=':
+                long_conditions.append(rsi <= thresh_val)
+            elif op == '>=':
+                long_conditions.append(rsi >= thresh_val)
+        elif "rsi" in rule_lower and "<" in rule_lower:
+            long_conditions.append(rsi < eff_rsi_t)
+        elif rsi_t > 0:
+            long_conditions.append(rsi < rsi_t)
+
+    if use_sma_trend and sma_val is not None:
+        if "close > sma" in rule_lower or "precio > sma" in rule_lower or "close >" in rule_lower or "sma" in rule_lower:
+            long_conditions.append(close > sma_val)
+        elif sma_tr > 0:
+            long_conditions.append(close > sma_val)
+
+    breakout_match = re.search(r'(?:max|highest|maximo|ruptura)\s*\(?\s*(\d+)\s*\)?', rule_lower)
+    if breakout_match:
+        n_days = int(breakout_match.group(1))
+        rolling_max = high.rolling(n_days, min_periods=n_days).max()
+        long_conditions.append(close >= rolling_max)
+
+    ret_match = re.search(r'(?:return|retorno|pct_change)\s*(?:>\s*|por encima de\s*)([\d\.]+)\s*(%?)', rule_lower)
+    if ret_match:
+        val = float(ret_match.group(1))
+        if ret_match.group(2) == '%':
+            val = val / 100.0
+        long_conditions.append(close.pct_change(1) > val)
+
+    if "volume" in rule_lower or "volumen" in rule_lower:
+        vol_sma = volume.rolling(20, min_periods=20).mean()
+        long_conditions.append(volume > vol_sma)
+
+    if not long_conditions:
+        if sma_val is not None:
+            long_conditions.append(close > sma_val)
+        if rsi is not None:
+            long_conditions.append(rsi < 50.0)
+        if not long_conditions:
+            long_conditions.append(close > close.shift(1))
+
+    long_cond = long_conditions[0]
+    for cond in long_conditions[1:]:
+        long_cond = long_cond & cond
     long_cond = long_cond.astype(bool)
-        
+
     signals = pd.Series(0.0, index=data.index, dtype=float)
     signals[long_cond] = 1.0
-    
+
+    if sma_ex > 0:
+        sma_exit_val = close.rolling(sma_ex, min_periods=sma_ex).mean()
+        in_pos = False
+        sig_arr = signals.to_numpy()
+        close_arr = close.to_numpy()
+        sma_ex_arr = sma_exit_val.to_numpy()
+        for i in range(len(sig_arr)):
+            if not in_pos:
+                if sig_arr[i] > 0:
+                    in_pos = True
+            else:
+                if not np.isnan(sma_ex_arr[i]) and close_arr[i] < sma_ex_arr[i]:
+                    sig_arr[i] = 0.0
+                    in_pos = False
+                else:
+                    sig_arr[i] = 1.0
+        signals = pd.Series(sig_arr, index=data.index, dtype=float)
+
     return backtest_next_open(
         df=data,
         raw_signals=signals,
