@@ -414,6 +414,10 @@ def _get_scalar_val(val: Any, default: float) -> float:
         return default
     if isinstance(val, (list, tuple)):
         val = val[0] if len(val) > 0 else default
+    if isinstance(val, str) or isinstance(val, bool):
+        return default
+    if not isinstance(val, (int, float, np.number)):
+        return default
     try:
         return float(val)
     except Exception:
@@ -685,10 +689,19 @@ with tab1:
             {"id": 3, "title": "Ajustar Z-Score Stop a 2.5", "param_key": "z_stop", "new_val": 2.5, "desc": "Corta pérdidas rápidamente."},
         ]
     else:
+        numeric_kwargs = {k: v for k, v in effective_strategy_kwargs.items() if isinstance(v, (int, float, np.number)) and not isinstance(v, bool) and k not in ("rule_text", "custom_name", "seed")}
+        keys_list = list(numeric_kwargs.keys())
+        vals_list = list(numeric_kwargs.values())
+        
+        p1_key = keys_list[0] if keys_list else "rsi_thresh"
+        p1_val = _get_scalar_val(vals_list[0] if vals_list else 30.0, 30.0)
+        p2_key = keys_list[1] if len(keys_list) > 1 else p1_key
+        p3_key = keys_list[-1] if keys_list else "sma_exit"
+
         proposals = [
-            {"id": 1, "title": "Ajustar parámetro principal +20%", "param_key": list(effective_strategy_kwargs.keys())[0] if effective_strategy_kwargs else "threshold", "new_val": round(_get_scalar_val(list(effective_strategy_kwargs.values())[0] if effective_strategy_kwargs else 1.0, 1.0) * 1.2, 2), "desc": "Reduce sensibilidad al ruido."},
-            {"id": 2, "title": "Ajustar periodo secundario a 50", "param_key": list(effective_strategy_kwargs.keys())[1] if len(effective_strategy_kwargs) > 1 else list(effective_strategy_kwargs.keys())[0] if effective_strategy_kwargs else "sma_trend", "new_val": 50, "desc": "Suaviza señal temporal."},
-            {"id": 3, "title": "Optimizar salida a 10 periodos", "param_key": "sma_exit_period" if "sma_exit_period" in effective_strategy_kwargs else "sma_exit" if "sma_exit" in effective_strategy_kwargs else list(effective_strategy_kwargs.keys())[-1], "new_val": 10, "desc": "Mejora captura de beneficios."},
+            {"id": 1, "title": f"Ajustar {p1_key} +20%", "param_key": p1_key, "new_val": round(p1_val * 1.2, 2) if p1_val > 0 else 36.0, "desc": "Reduce sensibilidad al ruido."},
+            {"id": 2, "title": f"Ajustar {p2_key} a 50", "param_key": p2_key, "new_val": 50, "desc": "Suaviza señal temporal."},
+            {"id": 3, "title": f"Optimizar {p3_key} a 10", "param_key": p3_key, "new_val": 10, "desc": "Mejora captura de beneficios."},
         ]
 
     for p in proposals:

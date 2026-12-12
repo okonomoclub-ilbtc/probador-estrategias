@@ -52,6 +52,10 @@ def _safe_float(val: Any, default: float) -> float:
         return default
     if isinstance(val, (list, tuple)):
         val = val[0] if len(val) > 0 else default
+    if isinstance(val, str) or isinstance(val, bool):
+        return default
+    if not isinstance(val, (int, float, np.number)):
+        return default
     try:
         return float(val)
     except Exception:
@@ -63,6 +67,10 @@ def _safe_int(val: Any, default: int) -> int:
         return default
     if isinstance(val, (list, tuple)):
         val = val[0] if len(val) > 0 else default
+    if isinstance(val, str) or isinstance(val, bool):
+        return default
+    if not isinstance(val, (int, float, np.number)):
+        return default
     try:
         return int(round(float(val)))
     except Exception:
