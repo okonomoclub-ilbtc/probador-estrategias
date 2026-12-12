@@ -479,7 +479,6 @@ with tab1:
                 strict_min_years=strict_min,
             )
             df = ingestion.df.copy()
-            ingestion.df = df
         except Exception as e:
             st.error(f"❌ Error en ingesta de datos: {e}")
             st.stop()
@@ -518,7 +517,7 @@ with tab1:
 
     # Cálculo de Max Drawdown y recalibración de DSR con ensayos efectivos (penalizados si hubo retest)
     try:
-        bt_diag = strategy_fn(ingestion.df, **effective_strategy_kwargs, slippage_bps=ingestion.slippage_bps, commission_bps=ingestion.commission_bps)
+        bt_diag = strategy_fn(df, **effective_strategy_kwargs, slippage_bps=ingestion.slippage_bps, commission_bps=ingestion.commission_bps)
         eq_diag = bt_diag.equity_curve
         roll_max_diag = eq_diag.cummax()
         dd_diag = ((eq_diag - roll_max_diag) / roll_max_diag) * 100.0
@@ -526,7 +525,7 @@ with tab1:
     except Exception:
         max_dd_val = 0.0
 
-    dsr = deflated_sharpe_ratio(bt_diag.net_returns if 'bt_diag' in locals() else ingestion.df["close"].pct_change().dropna(), n_trials=effective_n_trials, annualization=annualization)
+    dsr = deflated_sharpe_ratio(bt_diag.net_returns if 'bt_diag' in locals() else df["close"].pct_change().dropna(), n_trials=effective_n_trials, annualization=annualization)
     monkey = audit_result.get("monkey_test", {})
     hurst = audit_result.get("hurst", {})
     ou = audit_result.get("ornstein_uhlenbeck", {})
