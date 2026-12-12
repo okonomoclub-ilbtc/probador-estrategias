@@ -478,6 +478,8 @@ with tab1:
                 min_years=min_years,
                 strict_min_years=strict_min,
             )
+            df = ingestion.df.copy()
+            ingestion.df = df
         except Exception as e:
             st.error(f"❌ Error en ingesta de datos: {e}")
             st.stop()

@@ -44,7 +44,7 @@ def _validate_ohlcv_columns(df: pd.DataFrame) -> pd.DataFrame:
     if missing:
         raise ValueError(f"Faltan columnas OHLCV obligatorias: {sorted(missing)}")
 
-    return normalized
+    return normalized.copy()
 
 
 def _safe_float(val: Any, default: float) -> float:
@@ -141,22 +141,22 @@ def backtest_next_open(
          se marca a mercado contra el cierre final (close[-1] - open[-1]) / open[-1]
          cuando hay posición activa, evitando inventar datos futuros.
     """
-    data = _validate_ohlcv_columns(df)
+    data = _validate_ohlcv_columns(df).copy()
     if extra_latency_bars < 0:
         raise ValueError("extra_latency_bars debe ser >= 0.")
 
     eff_slippage, eff_commission = _resolve_friction_bps(data, slippage_bps, commission_bps)
-    signals = pd.Series(raw_signals, index=data.index, dtype=float).fillna(0.0).clip(-1.0, 1.0)
+    signals = pd.Series(raw_signals, index=data.index, dtype=float, copy=True).fillna(0.0).clip(-1.0, 1.0)
 
     # Desplazamiento obligatorio de ejecución a la apertura siguiente: shift(1 + latencia) si no viene desplazado
     if already_shifted:
-        executed_positions = signals.fillna(0.0)
+        executed_positions = signals.fillna(0.0).copy()
     else:
         total_shift = 1 + int(extra_latency_bars)
-        executed_positions = signals.shift(total_shift).fillna(0.0)
+        executed_positions = signals.shift(total_shift).fillna(0.0).copy()
 
-    opens = data["open"].astype(float)
-    closes = data["close"].astype(float)
+    opens = data["open"].astype(float).copy()
+    closes = data["close"].astype(float).copy()
 
     # Retorno realizable entrando en open[t] hasta open[t+1]
     next_opens = opens.shift(-1)
@@ -215,7 +215,7 @@ def macro_trend_momentum(
       - Fricción realista: 30 bps roundtrip (15 bps por lado)
       - Sizing prudente: Spot 1.0x sin apalancamiento
     """
-    data = _validate_ohlcv_columns(df)
+    data = _validate_ohlcv_columns(df).copy()
     eff_slippage, eff_commission = _resolve_friction_bps(data, slippage_bps, commission_bps)
     # Si no vienen en el DataFrame y no se sobreescriben, fijar 10 bps comm y 5 bps slip (30 bps RT)
     if slippage_bps is None and ("slippage_bps" not in data.columns or data["slippage_bps"].dropna().empty):
@@ -231,10 +231,10 @@ def macro_trend_momentum(
     th = _safe_float(threshold, 1.0)
     hard_stop_mult = _safe_float(hard_stop_atr_mult, 2.5)
 
-    high = data["high"].astype(float)
-    low = data["low"].astype(float)
-    close = data["close"].astype(float)
-    open_p = data["open"].astype(float)
+    high = data["high"].astype(float).copy()
+    low = data["low"].astype(float).copy()
+    close = data["close"].astype(float).copy()
+    open_p = data["open"].astype(float).copy()
 
     prev_close = close.shift(1)
     tr = pd.concat([
@@ -250,26 +250,26 @@ def macro_trend_momentum(
     sma_trend = close.rolling(trend_p, min_periods=trend_p).mean()
     sma_exit = close.rolling(exit_p, min_periods=exit_p).mean()
 
-    dow = data.index.day_of_week if isinstance(data.index, pd.DatetimeIndex) else pd.Series(0, index=data.index)
+    dow = (data.index.day_of_week if isinstance(data.index, pd.DatetimeIndex) else pd.Series(0, index=data.index, copy=True)).copy()
 
     # Señales evaluadas estrictamente al cierre de la barra t (sin shift interno previo)
     cond_imp = (impulso_norm >= th).fillna(False)
-    cond_cal = (dow.lt(5) if isinstance(dow, pd.Series) else pd.Series(dow, index=data.index).lt(5)) if solo_habiles else pd.Series(True, index=data.index)
+    cond_cal = (dow.lt(5) if isinstance(dow, pd.Series) else pd.Series(dow, index=data.index, copy=True).lt(5)) if solo_habiles else pd.Series(True, index=data.index, copy=True)
     cond_macro = (close > sma_trend).fillna(False)
 
-    raw_signals_series = pd.Series(0.0, index=data.index, dtype=float)
+    raw_signals_series = pd.Series(0.0, index=data.index, dtype=float, copy=True)
     raw_signals_series[cond_imp & cond_cal & cond_macro] = 1.0
 
-    executed_positions_series = raw_signals_series.shift(shift_bars).fillna(0.0)
+    executed_positions_series = raw_signals_series.shift(shift_bars).fillna(0.0).copy()
 
     n = len(data)
-    opens_arr = open_p.to_numpy(dtype=float)
-    highs_arr = high.to_numpy(dtype=float)
-    lows_arr = low.to_numpy(dtype=float)
-    closes_arr = close.to_numpy(dtype=float)
-    sma_exit_arr = sma_exit.to_numpy(dtype=float)
-    atr_arr = atr.to_numpy(dtype=float)
-    exec_pos_arr = executed_positions_series.to_numpy(dtype=float)
+    opens_arr = open_p.to_numpy(dtype=float, copy=True)
+    highs_arr = high.to_numpy(dtype=float, copy=True)
+    lows_arr = low.to_numpy(dtype=float, copy=True)
+    closes_arr = close.to_numpy(dtype=float, copy=True)
+    sma_exit_arr = sma_exit.to_numpy(dtype=float, copy=True)
+    atr_arr = atr.to_numpy(dtype=float, copy=True)
+    exec_pos_arr = executed_positions_series.to_numpy(dtype=float, copy=True)
 
     daily_gross = np.zeros(n, dtype=float)
     daily_net = np.zeros(n, dtype=float)
@@ -402,17 +402,17 @@ def cointegrated_pair_spread(
         con salida en equilibrio (z_exit) y stop estructural en +/- z_stop.
       - Ejecución estricta en apertura siguiente vía backtest_next_open (shift(1)).
     """
-    data = _validate_ohlcv_columns(df)
+    data = _validate_ohlcv_columns(df).copy()
     lb = max(5, _safe_int(lookback, 20))
     bw = max(lb + 5, _safe_int(beta_window, 60))
     entry_z = max(0.5, _safe_float(z_entry, 1.8))
     exit_z = _safe_float(z_exit, 0.0)
     stop_z = max(entry_z + 0.5, _safe_float(z_stop, 3.2))
 
-    log_p1 = np.log(data["close"].astype(float).clip(lower=1e-9))
+    log_p1 = np.log(data["close"].astype(float).clip(lower=1e-9)).copy()
 
     if secondary_col.lower() in data.columns:
-        sec_close = data[secondary_col.lower()].astype(float).clip(lower=1e-9)
+        sec_close = data[secondary_col.lower()].astype(float).clip(lower=1e-9).copy()
         log_p2 = np.log(sec_close)
         cov_xy = log_p1.rolling(bw, min_periods=bw).cov(log_p2)
         var_x = log_p2.rolling(bw, min_periods=bw).var(ddof=1)
@@ -426,7 +426,7 @@ def cointegrated_pair_spread(
 
     spread_mean = spread.rolling(lb, min_periods=lb).mean()
     spread_std = spread.rolling(lb, min_periods=lb).std(ddof=1).replace(0.0, np.nan)
-    z_score = ((spread - spread_mean) / spread_std).to_numpy()
+    z_score = ((spread - spread_mean) / spread_std).to_numpy(copy=True)
 
     n = len(z_score)
     raw_sig = np.zeros(n, dtype=float)
@@ -511,16 +511,16 @@ def curve_fitted_trap(
     opera estrictamente con shift(1) en apertura siguiente, exhibiendo de forma natural
     alta rotación y sensibilidad extrema ante perturbaciones de +/-5% o cambio de régimen.
     """
-    data = _validate_ohlcv_columns(df)
+    data = _validate_ohlcv_columns(df).copy()
     f_len = max(2, _safe_int(fast_ema, 7))
     s_len = f_len + 3
     r_len = max(3, _safe_int(rsi_period, 5))
     r_cut = _safe_float(rsi_thresh, 53.0)
 
-    close = data["close"].astype(float)
-    open_p = data["open"].astype(float)
-    high = data["high"].astype(float)
-    low = data["low"].astype(float)
+    close = data["close"].astype(float).copy()
+    open_p = data["open"].astype(float).copy()
+    high = data["high"].astype(float).copy()
+    low = data["low"].astype(float).copy()
 
     ema_fast = close.ewm(span=f_len, adjust=False).mean()
     ema_slow = close.ewm(span=s_len, adjust=False).mean()
@@ -583,15 +583,15 @@ def random_walk_control(
     ejecutadas estrictamente al open siguiente con shift(1). Sirve como control
     negativo obligatorio frente al Test del Mono y métricas de costos reales.
     """
-    data = _validate_ohlcv_columns(df)
+    data = _validate_ohlcv_columns(df).copy()
     lb = max(5, _safe_int(lookback, 20))
     thresh = max(0.5, _safe_float(band_threshold, 2.0))
     seed_val = _safe_int(seed, 42)
 
-    close = data["close"].astype(float)
-    ret = close.pct_change().fillna(0.0)
+    close = data["close"].astype(float).copy()
+    ret = close.pct_change().fillna(0.0).copy()
     vol = ret.rolling(lb, min_periods=lb).std(ddof=1).replace(0.0, np.nan)
-    norm_move = (ret.abs() / vol).fillna(0.0).to_numpy()
+    norm_move = (ret.abs() / vol).fillna(0.0).to_numpy(copy=True)
 
     rng = np.random.default_rng(int(seed))
     directions = rng.choice([-1.0, 1.0], size=len(data))
@@ -610,7 +610,7 @@ def random_walk_control(
             raw_sig[t] = current_dir
             hold_counter = hold_len
 
-    signals = pd.Series(raw_sig, index=data.index, name="random_walk_control_signal")
+    signals = pd.Series(raw_sig, index=data.index, name="random_walk_control_signal", copy=True)
     return backtest_next_open(
         df=data,
         raw_signals=signals,
@@ -634,11 +634,11 @@ def mean_reversion_rsi2_connors(
     extra_latency_bars: int = 0,
 ) -> StrategyBacktestResult:
     """Mean Reversion RSI(2) - Larry Connors (Long Only)."""
-    data = _validate_ohlcv_columns(df)
+    data = _validate_ohlcv_columns(df).copy()
     
-    close = data["close"].astype(float)
-    high = data["high"].astype(float)
-    low = data["low"].astype(float)
+    close = data["close"].astype(float).copy()
+    high = data["high"].astype(float).copy()
+    low = data["low"].astype(float).copy()
 
     rsi_th = _safe_float(rsi_threshold, 10.0)
     rsi_p = _safe_int(rsi_period, 2)
@@ -685,11 +685,11 @@ def custom_rule_strategy(
     extra_latency_bars: int = 0,
 ) -> StrategyBacktestResult:
     """Estrategia Personalizada con Regla en Lenguaje Natural e Indicadores Dinámicos (0 = Desactivado)."""
-    data = _validate_ohlcv_columns(df)
-    close = data["close"].astype(float)
-    high = data["high"].astype(float)
-    low = data["low"].astype(float)
-    volume = data["volume"].astype(float) if "volume" in data.columns else pd.Series(1.0, index=data.index)
+    data = _validate_ohlcv_columns(df).copy()
+    close = data["close"].astype(float).copy()
+    high = data["high"].astype(float).copy()
+    low = data["low"].astype(float).copy()
+    volume = data["volume"].astype(float).copy() if "volume" in data.columns else pd.Series(1.0, index=data.index, copy=True)
 
     rsi_t = _safe_float(rsi_thresh, 30.0)
     rsi_p = _safe_int(rsi_period, 14)
@@ -706,12 +706,12 @@ def custom_rule_strategy(
         gain = delta.clip(lower=0.0).ewm(alpha=1.0 / eff_rsi_p, adjust=False).mean()
         loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / eff_rsi_p, adjust=False).mean()
         rs = gain / loss.replace(0.0, np.nan)
-        rsi = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
+        rsi = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0).copy()
 
     use_sma_trend = (sma_tr > 0) or ("sma" in rule_lower or "ema" in rule_lower or "tendencia" in rule_lower)
     sma_val = None
     if use_sma_trend and sma_tr > 0:
-        sma_val = close.rolling(sma_tr, min_periods=sma_tr).mean()
+        sma_val = close.rolling(sma_tr, min_periods=sma_tr).mean().copy()
 
     long_conditions = []
 
@@ -744,7 +744,7 @@ def custom_rule_strategy(
     breakout_match = re.search(r'(?:max|highest|maximo|ruptura)\s*\(?\s*(\d+)\s*\)?', rule_lower)
     if breakout_match:
         n_days = int(breakout_match.group(1))
-        rolling_max = high.rolling(n_days, min_periods=n_days).max()
+        rolling_max = high.rolling(n_days, min_periods=n_days).max().copy()
         long_conditions.append(close >= rolling_max)
 
     ret_match = re.search(r'(?:return|retorno|pct_change)\s*(?:>\s*|por encima de\s*)([\d\.]+)\s*(%?)', rule_lower)
@@ -755,7 +755,7 @@ def custom_rule_strategy(
         long_conditions.append(close.pct_change(1) > val)
 
     if "volume" in rule_lower or "volumen" in rule_lower:
-        vol_sma = volume.rolling(20, min_periods=20).mean()
+        vol_sma = volume.rolling(20, min_periods=20).mean().copy()
         long_conditions.append(volume > vol_sma)
 
     if not long_conditions:
@@ -769,17 +769,17 @@ def custom_rule_strategy(
     long_cond = long_conditions[0]
     for cond in long_conditions[1:]:
         long_cond = long_cond & cond
-    long_cond = long_cond.astype(bool)
+    long_cond = long_cond.astype(bool).copy()
 
-    signals = pd.Series(0.0, index=data.index, dtype=float)
+    signals = pd.Series(0.0, index=data.index, dtype=float, copy=True)
     signals[long_cond] = 1.0
 
     if sma_ex > 0:
-        sma_exit_val = close.rolling(sma_ex, min_periods=sma_ex).mean()
+        sma_exit_val = close.rolling(sma_ex, min_periods=sma_ex).mean().copy()
         in_pos = False
-        sig_arr = signals.to_numpy()
-        close_arr = close.to_numpy()
-        sma_ex_arr = sma_exit_val.to_numpy()
+        sig_arr = signals.to_numpy(copy=True)
+        close_arr = close.to_numpy(copy=True)
+        sma_ex_arr = sma_exit_val.to_numpy(copy=True)
         for i in range(len(sig_arr)):
             if not in_pos:
                 if sig_arr[i] > 0:
@@ -790,7 +790,7 @@ def custom_rule_strategy(
                     in_pos = False
                 else:
                     sig_arr[i] = 1.0
-        signals = pd.Series(sig_arr, index=data.index, dtype=float)
+        signals = pd.Series(sig_arr, index=data.index, dtype=float, copy=True)
 
     return backtest_next_open(
         df=data,
