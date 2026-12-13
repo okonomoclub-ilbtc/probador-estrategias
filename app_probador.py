@@ -836,46 +836,101 @@ with tab1:
 
 
 with tab2:
-    st.title("📂 Auditar CSV Externo (TradingView / MT5)")
-    st.caption("Sube un CSV con operaciones. Se aplica fricción del bróker y se calcula la métrica BEST.")
+    st.subheader("📂 Auditoría Forense de Historial Externo (TradingView / MT4 / MT5)")
+    st.markdown("Esta sección somete operaciones ya exportadas a estrés real de bróker, cálculo de tolerancia al deslizamiento (BEST) y simulación de rachas.")
 
-    csv_file = st.file_uploader("Seleccionar CSV de operaciones", type=["csv"], key="csv_audit_upload_tab2")
+    reglas_csv_texto = st.text_area(
+        "📝 Reglas de la estrategia auditada (Opcional — se incluirá en tu Informe Forense):",
+        placeholder="Ej. Entrada por ruptura de máximo asiático, SL 1.5x ATR, TP 3x ATR...",
+        height=80,
+        key="reglas_csv_input"
+    )
 
-    if csv_file is not None:
+    if "df_csv_externo" not in st.session_state:
+        st.session_state["df_csv_externo"] = None
+
+    c1_up, c2_up = st.columns([3, 1])
+    with c1_up:
+        uploaded_csv = st.file_uploader("Arrastra o selecciona tu archivo CSV aquí (columnas PnL / Profit / Return)", type=["csv"], key="uploader_csv_externo")
+    with c2_up:
+        st.markdown("<br>", unsafe_allow_html=True)
+        if st.button("🧪 Cargar CSV de Ejemplo (120 trades)", key="btn_csv_demo", use_container_width=True):
+            np.random.seed(42)
+            pnl_demo = np.random.normal(loc=20.0, scale=110.0, size=120)
+            pnl_demo[15], pnl_demo[50] = -400.0, -480.0
+            st.session_state["df_csv_externo"] = pd.DataFrame({"Trade": range(1, 121), "Profit": pnl_demo})
+            st.success("✅ ¡CSV de ejemplo (120 trades) cargado!")
+            st.rerun()
+
+    if uploaded_csv is not None:
         try:
-            df_csv = pd.read_csv(csv_file)
-            st.success(f"✅ CSV cargado ({len(df_csv)} filas).")
-            pnl_col = next((col for col in df_csv.columns if any(c in str(col).lower() for c in ["pnl", "profit", "gain", "return"])), df_csv.select_dtypes(include=[np.number]).columns[-1])
-            pnl_series = pd.to_numeric(df_csv[pnl_col], errors="coerce").dropna().values
-
-            if len(pnl_series) > 0:
-                initial_eq = account_capital
-                orig_eq = [initial_eq]
-                for p in pnl_series: orig_eq.append(orig_eq[-1] + float(p))
-
-                threshold_tail = np.percentile(pnl_series, 10) if len(pnl_series) > 10 else 0.0
-                base_slip = 10000.0 * (broker_slip / 10000.0)
-                base_comm = 10000.0 * (broker_comm / 10000.0)
-
-                stressed_pnl = [float(p) - (base_slip * broker_tail if p < threshold_tail else base_slip) - base_comm for p in pnl_series]
-                stress_eq = [initial_eq]
-                for p in stressed_pnl: stress_eq.append(stress_eq[-1] + p)
-
-                total_pnl = sum(pnl_series)
-                tot_vol = len(pnl_series) * 10000.0
-                best_bps = (total_pnl / tot_vol) * 10000.0 if tot_vol > 0 and total_pnl > 0 else 0.0
-
-                c1, c2, c3, c4 = st.columns(4)
-                c1.metric("Métrica BEST", f"{best_bps:.2f} bps")
-                c2.metric("Bróker", broker_display_name)
-                c3.metric("Trades", len(pnl_series))
-                v_label = "🟢 VERDE (Robusto)" if best_bps > 15 else ("🟡 AMARILLO (Sensible)" if best_bps > 5 else "🔴 ROJO (Frágil)")
-                c4.metric("Semáforo BEST", v_label)
-
-                st.line_chart(pd.DataFrame({"Original": orig_eq, "Estresada": stress_eq}))
-                st.download_button("⬇️ Descargar Informe CSV (.md)", f"# INFORME CSV\nBróker: {broker_display_name}\nBEST: {best_bps:.2f} bps\nDictamen: {v_label}", file_name="INFORME_CSV.md", mime="text/markdown", use_container_width=True)
+            st.session_state["df_csv_externo"] = pd.read_csv(uploaded_csv)
         except Exception as e:
-            st.error(f"Error procesando CSV: {e}")
+            st.error(f"Error: {e}")
+
+    df_work = st.session_state.get("df_csv_externo", None)
+    if df_work is not None and not df_work.empty:
+        st.markdown("---")
+        try:
+            col_pnl = next((c for c in df_work.columns if any(x in str(c).lower() for x in ["pnl", "profit", "gain", "return", "net"])), df_work.select_dtypes(include=[np.number]).columns[-1])
+            series_pnl = pd.to_numeric(df_work[col_pnl], errors="coerce").dropna().values
+
+            if len(series_pnl) > 0:
+                eq_orig = [account_capital]
+                for p in series_pnl: eq_orig.append(eq_orig[-1] + float(p))
+
+                wins_o = series_pnl[series_pnl > 0]
+                loss_o = series_pnl[series_pnl < 0]
+                pf_orig = float(wins_o.sum()) / float(abs(loss_o.sum())) if len(loss_o) > 0 else 999.0
+
+                s_rate, c_rate, tail = broker_slip / 10000.0, broker_comm / 10000.0, broker_tail
+                th_tail = np.percentile(series_pnl, 15) if len(series_pnl) > 10 else 0.0
+
+                pnl_stress = [float(p) - (10000.0 * c_rate) - (10000.0 * s_rate * (tail if p < th_tail else 1.0)) for p in series_pnl]
+                eq_stress = [account_capital]
+                for p in pnl_stress: eq_stress.append(eq_stress[-1] + p)
+
+                wins_s = np.array(pnl_stress)[np.array(pnl_stress) > 0]
+                loss_s = np.array(pnl_stress)[np.array(pnl_stress) < 0]
+                pf_stress = float(wins_s.sum()) / float(abs(loss_s.sum())) if len(loss_s) > 0 else 999.0
+
+                arr_s = np.array(eq_stress)
+                max_dd_s = abs(float(((arr_s - np.maximum.accumulate(arr_s)) / np.maximum.accumulate(arr_s) * 100.0).min()))
+                best_bps = (sum(series_pnl) / (len(series_pnl) * 10000.0)) * 10000.0
+
+                semaforo = "🟢 Robusto (Alta)" if best_bps > 15.0 and pf_stress > 1.15 else ("🟡 Sensible" if best_bps > 5.0 and pf_stress > 1.0 else "🔴 Frágil (Ruina)")
+
+                st.subheader("📊 Resultados de Estrés y Métricas Forenses")
+                mc1, mc2, mc3, mc4 = st.columns(4)
+                mc1.metric("Métrica BEST", f"{best_bps:.2f} bps")
+                mc2.metric("Profit Factor", f"{pf_orig:.2f} ➔ {pf_stress:.2f}")
+                mc3.metric("Max DD Estresado", f"{max_dd_s:.2f}%")
+                mc4.metric("Semáforo", semaforo)
+
+                st.markdown("---")
+                st.subheader("📈 Curva de Capital: Original vs. Estresada")
+                st.line_chart(pd.DataFrame({"Original": eq_orig, "Estresada": eq_stress}))
+
+                rules_doc = reglas_csv_texto if reglas_csv_texto.strip() else "No especificadas."
+                report_md = f"""# INFORME FORENSE DE HISTORIAL EXTERNO (CSV)
+**Bróker:** {broker_display_name} | **Trades:** {len(series_pnl)} | **BEST:** {best_bps:.2f} bps | **Semáforo:** {semaforo}
+
+## 1. REGLAS DE LA ESTRATEGIA
+{rules_doc}
+
+## 2. RESULTADOS ESTRESADOS
+- **Profit Factor Original:** `{pf_orig:.2f}`
+- **Profit Factor Estresado:** `{pf_stress:.2f}`
+- **Max Drawdown Estresado:** `{max_dd_s:.2f}%`
+
+*Generado por QuantLab Institutional Audit Engine - 2026*
+"""
+                st.markdown("---")
+                st.download_button("⬇️ Descargar Informe Forense en Markdown (.md)", data=report_md, file_name=f"INFORME_FORENSE_{broker_display_name.replace(' ', '_')}.md", mime="text/markdown", use_container_width=True)
+        except Exception as e:
+            st.error(f"Error: {e}")
+    else:
+        st.info("ℹ️ Sube un CSV o haz clic en **'🧪 Cargar CSV de Ejemplo (120 trades)'** para ver la auditoría forense.")
 
 st.markdown("---")
 st.subheader("🌉 Puente de Validación con MetaTrader 5 (Seguro para Cloud)")
