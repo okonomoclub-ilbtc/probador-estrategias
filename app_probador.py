@@ -1033,7 +1033,7 @@ with tab2:
             st.markdown("---")
             st.download_button(
                 "⬇️ Descargar Informe Forense en Markdown (.md)",
-                data=res_out["reporte_md"],
+                data=(res_out.get("reporte_md") or res_out.get("report_md") or res_out.get("forensic_md") or "Informe forense generado."),
                 file_name=f"INFORME_FORENSE_{res_out['broker_display_name'].replace(' ', '_')}.md",
                 mime="text/markdown",
                 use_container_width=True
@@ -1058,7 +1058,7 @@ with tab2:
             st.markdown("---")
             st.download_button(
                 "⬇️ Descargar Informe Forense en Markdown (.md)",
-                data=res_out["reporte_md"],
+                data=(res_out.get("reporte_md") or res_out.get("report_md") or res_out.get("forensic_md") or "Informe forense generado."),
                 file_name=f"INFORME_FORENSE_{res_out['broker_display_name'].replace(' ', '_')}.md",
                 mime="text/markdown",
                 use_container_width=True
