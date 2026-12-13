@@ -838,24 +838,12 @@ with tab2:
     st.subheader("📂 Auditoría Forense de Historial Externo (TradingView / MT4 / MT5)")
     st.markdown("Esta sección somete operaciones ya exportadas a estrés real de bróker, cálculo de tolerancia al deslizamiento (BEST) y simulación de rachas.")
 
-    reglas_csv_texto = st.text_area(
-        "📝 Reglas de la estrategia auditada (Opcional — se incluirá en tu Informe Forense):",
-        placeholder="Ej. Entrada por ruptura de máximo asiático, SL 1.5x ATR, TP 3x ATR...",
-        height=80,
-        key="reglas_csv_input"
-    )
-
     if "df_csv_externo" not in st.session_state:
         st.session_state["df_csv_externo"] = None
+    if "resultado_csv_externo" not in st.session_state:
+        st.session_state["resultado_csv_externo"] = False
 
     c1_up, c2_up = st.columns([3, 1])
-    with c1_up:
-        uploaded_files = st.file_uploader(
-            "Arrastra o selecciona uno o múltiples archivos CSV (trades o velas OHLC)",
-            type=["csv"],
-            accept_multiple_files=True,
-            key="uploader_csv_externo"
-        )
     with c2_up:
         st.markdown("<br>", unsafe_allow_html=True)
         if st.button("🧪 Cargar CSV de Ejemplo (120 trades)", key="btn_csv_demo", use_container_width=True):
@@ -863,34 +851,55 @@ with tab2:
             pnl_demo = np.random.normal(loc=20.0, scale=110.0, size=120)
             pnl_demo[15], pnl_demo[50] = -400.0, -480.0
             st.session_state["df_csv_externo"] = pd.DataFrame({"Trade": range(1, 121), "Profit": pnl_demo})
+            st.session_state["resultado_csv_externo"] = True
             st.success("✅ ¡CSV de ejemplo (120 trades) cargado!")
             st.rerun()
 
-    if uploaded_files:
-        try:
-            dfs = [pd.read_csv(f) for f in uploaded_files]
-            if dfs:
-                df_concat = pd.concat(dfs, ignore_index=True)
-                time_cols = [c for c in df_concat.columns if any(x in str(c).lower() for x in ["time", "date", "fecha", "timestamp", "datetime", "hora"])]
-                if time_cols:
-                    t_col = time_cols[0]
-                    try:
-                        df_concat[t_col] = pd.to_datetime(df_concat[t_col], errors="coerce")
-                        df_concat = df_concat.sort_values(by=t_col).reset_index(drop=True)
-                    except Exception:
-                        pass
-                df_concat = df_concat.drop_duplicates().reset_index(drop=True)
-                st.session_state["df_csv_externo"] = df_concat
-                st.success(f"✅ ¡Consolidación exitosa! Total de archivos: {len(uploaded_files)} | Total de filas consolidadas: {len(df_concat):,}")
-        except Exception as e:
-            st.error(f"Error procesando archivos CSV: {e}")
+    with st.form("form_auditoria_csv_externo", clear_on_submit=False):
+        reglas_csv_texto = st.text_area(
+            "📝 Reglas de la estrategia auditada (Opcional — se incluirá en tu Informe Forense):",
+            placeholder="Ej. Entrada por ruptura de máximo asiático, SL 1.5x ATR, TP 3x ATR...",
+            height=80,
+            key="reglas_csv_input"
+        )
+        uploaded_files = st.file_uploader(
+            "Arrastra o selecciona uno o múltiples archivos CSV (trades o velas OHLC)",
+            type=["csv"],
+            accept_multiple_files=True,
+            key="uploader_csv_externo"
+        )
+        iniciar_analisis_csv = st.form_submit_button("🚀 Iniciar Análisis Forense de la Estrategia", type="primary", use_container_width=True)
+
+    if iniciar_analisis_csv:
+        with st.spinner("Consolidando archivos y ejecutando auditoría forense..."):
+            try:
+                if uploaded_files:
+                    dfs = [pd.read_csv(f) for f in uploaded_files]
+                    if dfs:
+                        df_concat = pd.concat(dfs, ignore_index=True)
+                        time_cols = [c for c in df_concat.columns if any(x in str(c).lower() for x in ["time", "date", "fecha", "timestamp", "datetime", "hora"])]
+                        if time_cols:
+                            t_col = time_cols[0]
+                            try:
+                                df_concat[t_col] = pd.to_datetime(df_concat[t_col], errors="coerce")
+                                df_concat = df_concat.sort_values(by=t_col).reset_index(drop=True)
+                            except Exception:
+                                pass
+                        df_concat = df_concat.drop_duplicates().reset_index(drop=True)
+                        st.session_state["df_csv_externo"] = df_concat
+                        st.success(f"✅ ¡Consolidación exitosa! Total de archivos: {len(uploaded_files)} | Total de filas consolidadas: {len(df_concat):,}")
+                st.session_state["resultado_csv_externo"] = True
+            except Exception as e:
+                st.error(f"Error procesando archivos CSV: {e}")
 
     df_work = st.session_state.get("df_csv_externo", None)
-    if df_work is not None and not df_work.empty:
+    if df_work is not None and not df_work.empty and st.session_state.get("resultado_csv_externo", False):
         st.markdown("---")
         try:
             cols_lower = [str(c).lower() for c in df_work.columns]
             has_ohlc = all(col in cols_lower for col in ["open", "high", "low", "close"])
+
+            reglas_texto_actual = st.session_state.get("reglas_csv_input", "")
 
             if has_ohlc:
                 st.info("ℹ️ Detectadas velas de precios (OHLC). Ejecutando regla escrita vía `custom_rule_strategy`...")
@@ -898,7 +907,7 @@ with tab2:
                     df_work["volume"] = 1.0
                 bt_res = custom_rule_strategy(
                     df=df_work,
-                    rule_text=reglas_csv_texto if reglas_csv_texto.strip() else "RSI < 30 and Close > SMA(200)",
+                    rule_text=reglas_texto_actual if reglas_texto_actual.strip() else "RSI < 30 and Close > SMA(200)",
                     custom_name="Estrategia CSV OHLC",
                     slippage_bps=broker_slip,
                     commission_bps=broker_comm
@@ -944,7 +953,7 @@ with tab2:
                 st.subheader("📈 Curva de Capital: Original vs. Estresada")
                 st.line_chart(pd.DataFrame({"Original": eq_orig, "Estresada": eq_stress}))
 
-                rules_doc = reglas_csv_texto if reglas_csv_texto.strip() else "No especificadas."
+                rules_doc = reglas_texto_actual if reglas_texto_actual.strip() else "No especificadas."
                 report_md = f"""# INFORME FORENSE DE HISTORIAL EXTERNO (CSV)
 **Bróker:** {broker_display_name} | **Registros/Trades:** {len(series_pnl)} | **BEST:** {best_bps:.2f} bps | **Semáforo:** {semaforo}
 
@@ -963,7 +972,7 @@ with tab2:
         except Exception as e:
             st.error(f"Error procesando auditoría forense: {e}")
     else:
-        st.info("ℹ️ Sube uno o varios archivos CSV (o haz clic en **'🧪 Cargar CSV de Ejemplo (120 trades)'**) para ver la auditoría forense.")
+        st.info("ℹ️ Sube uno o varios archivos CSV (o haz clic en **'🧪 Cargar CSV de Ejemplo (120 trades)'**) y pulsa **'🚀 Iniciar Análisis Forense de la Estrategia'** para ver la auditoría.")
 
 st.markdown("---")
 st.subheader("🌉 Puente de Validación con MetaTrader 5 (Seguro para Cloud)")
