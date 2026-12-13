@@ -471,367 +471,366 @@ with tab1:
 
     if not run_audit:
         st.info("Configure los parámetros en la barra lateral y pulse **EJECUTAR AUDITORÍA INSTITUCIONAL**.")
-        st.stop()
-
-    with st.spinner(f"Descargando y normalizando {symbol} ({asset_class} {timeframe})..."):
-        try:
-            ingestion = load_market_data(
-                asset_class=asset_class,
-                symbol=symbol,
-                timeframe=timeframe,
-                years=years,
-                min_years=min_years,
-                strict_min_years=strict_min,
-            )
-            df = ingestion.df.copy()
-        except Exception as e:
-            st.error(f"❌ Error en ingesta de datos: {e}")
-            st.stop()
-
-    with st.expander("📋 Ficha de Trazabilidad de Datos", expanded=True):
-        ingestion.print_banner()
-        col1, col2, col3, col4 = st.columns(4)
-        col1.metric("Proveedor", ingestion.provider_used)
-        col2.metric("Velas cerradas", f"{ingestion.rows:,}")
-        col3.metric("Rango temporal", f"{ingestion.span_years:.2f} años")
-        col4.metric("≥ 5 años", "✅ VERIFICADO" if ingestion.is_min_span_valid else "⚠️ INSUFICIENTE")
-        st.caption(f"UTC: {ingestion.start_utc} → {ingestion.end_utc} | Costos: {ingestion.commission_bps:.1f} bps comm + {ingestion.slippage_bps:.1f} bps slip")
-    if strategy_name == "Personalizada (Escribir regla)":
-        strategy_fn = custom_rule_strategy
     else:
-        strategy_fn = STRATEGY_MAP.get(strategy_name, macro_trend_momentum)
-
-    param_items = [item for item in strategy_kwargs.items() if not isinstance(item[1], (str, bool)) and item[0] not in ("rule_text", "custom_name", "seed")]
-    robust_param1 = param_items[0] if param_items else ("rsi_thresh", 30.0)
-    robust_param2 = param_items[1] if len(param_items) > 1 else robust_param1
-    param_grid = build_param_grid(strategy_kwargs)
-
-    with st.spinner("Ejecutando batería de tortura estadística (WFA, Robustez, Mono, CPCV, CPS, Hurst, OU, DSR)..."):
-        try:
-            audit_result = run_institutional_audit(
-                ingestion=ingestion,
-                strategy_fn=strategy_fn,
-                strategy_kwargs=effective_strategy_kwargs,
-                param_grid=param_grid,
-                robust_param1=robust_param1,
-                robust_param2=robust_param2,
-            )
-        except Exception as e:
-            tb_str = traceback.format_exc()
-            st.error(f"❌ Error en auditoría: {e}\n```python\n{tb_str}\n```")
-            st.stop()
-
-    # Cálculo de Max Drawdown y recalibración de DSR con ensayos efectivos (penalizados si hubo retest)
-    try:
-        bt_diag = strategy_fn(df, **effective_strategy_kwargs, slippage_bps=ingestion.slippage_bps, commission_bps=ingestion.commission_bps)
-        eq_diag = bt_diag.equity_curve
-        roll_max_diag = eq_diag.cummax()
-        dd_diag = ((eq_diag - roll_max_diag) / roll_max_diag) * 100.0
-        max_dd_val = abs(float(dd_diag.min())) if len(dd_diag) > 0 else 0.0
-    except Exception:
-        max_dd_val = 0.0
-
-    dsr = deflated_sharpe_ratio(bt_diag.net_returns if 'bt_diag' in locals() else df["close"].pct_change().dropna(), n_trials=effective_n_trials, annualization=annualization)
-    monkey = audit_result.get("monkey_test", {})
-    hurst = audit_result.get("hurst", {})
-    ou = audit_result.get("ornstein_uhlenbeck", {})
-    wfa = audit_result.get("wfa", {})
-    robust = audit_result.get("robustness", {})
-    cpcv = audit_result.get("cpcv", {})
-    cps = audit_result.get("cps", {})
-    verdict = audit_result.get("verdict", "DESCONOCIDO")
-    sharpe_net = audit_result.get("sharpe_net", 0.0)
-
-    # Extracción segura de Profit Factor (pf) con cálculo de respaldo si no está presente
-    pf = audit_result.get("profit_factor", audit_result.get("pf", 0.0))
-    if pf is None or pf == 0.0:
-        gross_profit = audit_result.get("gross_profit", 0.0)
-        gross_loss = audit_result.get("gross_loss", 0.0)
-        if gross_loss and gross_loss != 0.0:
-            pf = abs(gross_profit / gross_loss)
-        else:
-            metrics = audit_result.get("metrics", {})
-            pf = metrics.get("profit_factor", metrics.get("pf", 1.0))
-
-    st.markdown("---")
-    with st.expander("🧩 Core Logic Estructurado que Ejecutó el Backtest", expanded=True):
-        core_logic_display = {
-            "Estrategia Seleccionada": strategy_name,
-            "Nombre Asignado": custom_strategy_name,
-            "Regla / Lógica en Lenguaje Natural": custom_rule_text if strategy_name == "Personalizada (Escribir regla)" else f"Preset Institucional: {strategy_name}",
-            "Parámetros Configurados": strategy_kwargs,
-            "Modelo Temporal": "Cero Look-Ahead Bias: Generación al cierre (t), ejecución en apertura siguiente (t+1)",
-            "Gestión de Riesgo": f"Capital: ${account_capital:,.2f} | Riesgo por trade: {risk_pct_trade}% | Fricciones: Comisión y Slippage reales"
-        }
-        st.json(core_logic_display)
-
-    st.markdown("---")
-    st.header("📈 Dictamen de Auditoría Institucional")
-
-    def style_verdict(verdict: str) -> str:
-        if "🟢" in verdict:
-            return f'<span style="color:#00E676;font-weight:700;font-size:1.2rem;">{verdict}</span>'
-        if "🟡" in verdict:
-            return f'<span style="color:#FFB300;font-weight:700;font-size:1.2rem;">{verdict}</span>'
-        return f'<span style="color:#FF1744;font-weight:700;font-size:1.2rem;">{verdict}</span>'
-
-    col_verdict, col_prob, col_sharpe = st.columns([2, 1, 1])
-    with col_verdict:
-        st.markdown("### Semáforo DSR (Anti-Minería de Datos)")
-        st.markdown(style_verdict(dsr.get("verdict", "🔴 DESCARTADA")), unsafe_allow_html=True)
-        st.caption(f"Probabilidad genuina (p): **{dsr.get('prob_genuine', 0):.2%}**  \n"
-                   f"Sharpe observado: **{dsr.get('observed_sharpe', 0):.2f}**  \n"
-                   f"Sharpe deflactado: **{dsr.get('deflated_sharpe', 0):.2f}**  \n"
-                   f"E[max SR|null] (N={dsr.get('n_trials', '?')}): **{dsr.get('expected_max_sharpe_null', 0):.2f}**")
-
-    with col_prob:
-        st.metric("Prob. Genuina (p)", f"{dsr.get('prob_genuine', 0):.2%}",
-                  "Probabilidad de que el Sharpe observado no sea producto de sesgada selección.")
-        st.metric("Asimetría (γ₃)", f"{dsr.get('skewness', 0):.3f}", "Asimetría de retornos.")
-        st.metric("Curtosis (γ₄)", f"{dsr.get('kurtosis', 0):.3f}", "Curtosis (normal = 3.0).")
-
-    with col_sharpe:
-        st.metric("Sharpe Neto (anual.)", f"{sharpe_net:.2f}", "Sharpe neto de costos.")
-        st.metric("Profit Factor", f"{pf:.2f}", "Ganancias brutas / |Pérdidas brutas|.")
-
-    st.markdown("---")
-    st.subheader("🐒 Test del Mono / White's Reality Check (1,000 permutaciones)")
-    col_m1, col_m2, col_m3 = st.columns(3)
-    col_m1.metric("p-value Sharpe", f"{monkey.get('p_value', 1.0):.5f}", "Proporción de permutaciones que igualan o superan el Sharpe observado.")
-    col_m2.metric("Alpha Validado", "✅ SÍ" if monkey.get("alpha_validated") else "❌ NO", "p < 0.05 y Sharpe > 0 ⇒ Alpha genuino.")
-    col_m3.metric("Sharpe Observado", f"{monkey.get('observed_sharpe', 0):.2f}", "Sharpe anualizado vs distribución nula.")
-    with st.expander("Detalles de la distribución nula (percentiles)"):
-        st.json(monkey.get("percentiles", {}))
-
-    st.subheader("🧬 Análisis de Régimen Estocástico (ADN del Activo)")
-    col_h1, col_h2, col_h3, col_h4 = st.columns(4)
-    col_h1.metric("Exponente Hurst (H)", f"{hurst.get('hurst_exponent', 0):.3f}", "H > 0.55 ⇒ Tendencia | H < 0.45 ⇒ Reversión | H ≈ 0.50 ⇒ Ruido.")
-    col_h2.metric("R² Ajuste Log-Log", f"{hurst.get('r_squared', 0):.3f}", "Calidad del escalamiento.")
-    col_h3.metric("Régimen", hurst.get('regime', 'N/A'), "Clasificación automática fractal.")
-    col_h4.metric("Vida Media OU (velas)", f"{ou.get('half_life_bars', float('inf')):.1f}", "Tiempo medio de reversión (Ornstein-Uhlenbeck).")
-    with st.expander("Parámetros OU completos"):
-        st.json({k: (v if not isinstance(v, float) or not (v == float('inf') or v != v) else "inf") for k, v in ou.items()})
-
-    st.subheader("📋 Resumen de Validación por Fases")
-    phase_cols = st.columns(4)
-    phase_cols[0].metric("Fase 1 (WFA + Robustez + Mono)", "✅ PASS" if all([wfa.get("is_adaptable"), robust.get("is_robust"), monkey.get("alpha_validated")]) else "❌ FAIL")
-    phase_cols[1].metric("WFER (Pardo)", f"{wfa.get('wfer_pct', 0):.1f}%", "Walk-Forward Efficiency Ratio ≥ 50%")
-    phase_cols[2].metric("Robustez ±5%", robust.get("status", "N/A"), "Estabilidad de parámetros")
-    phase_cols[3].metric("CPS Latencia (1 vela)", f"{cps.get('one_bar_decay_pct', 0):.1f}% caída PF", "Penalización por retardo ≤ 25%")
-
-    phase_cols2 = st.columns(4)
-    phase_cols2[0].metric("CPCV (Prado)", f"{cpcv.get('pct_positive_paths', 0):.0f}% paths > 0", "Combinatorial Purged CV")
-    phase_cols2[1].metric("Estado CPCV", cpcv.get("status", "N/A"))
-    phase_cols2[2].metric("Dictamen Final", verdict, "Veredicto global")
-    phase_cols2[3].metric("Fase 4 Despliegue", "🟢 LISTO" if verdict == "INSTITUTIONAL_ALPHA_APPROVED" else "🔴 BLOQUEADO", "Genera manual y Pine Script solo si aprueba Fase 1 y 2.")
-
-    st.markdown("---")
-    st.header("🛠️ Diagnóstico de Rescate y Re-Testeo (Anti-Overfitting)")
-
-    # 1. Diagnóstico Inteligente de Fallos
-    st.subheader("1. 🧠 Diagnóstico Inteligente de Fallos")
-
-    h_val = hurst.get('hurst_exponent', 0.5)
-    monkey_p = monkey.get('p_value', 1.0)
-    alpha_ok = monkey.get('alpha_validated', False)
-    dsr_prob = dsr.get('prob_genuine', 0.0)
-    dsr_verd = dsr.get('verdict', '🔴 DESCARTADA')
-
-    diagnostic_reasons = []
-
-    if "Trend" in strategy_name or "Momentum" in strategy_name:
-        if h_val < 0.48:
-            diagnostic_reasons.append(f"• **Conflicto de Régimen Fractal**: El activo presenta reversión a la media (Hurst H = {h_val:.3f} < 0.48), mientras que la estrategia es de tendencia.")
-        elif 0.48 <= h_val <= 0.53:
-            diagnostic_reasons.append(f"• **Régimen de Ruido Aleatorio**: El Hurst H = {h_val:.3f} indica ausencia de memoria estadística clara.")
-    elif "Mean Reversion" in strategy_name or "Connors" in strategy_name or "Pair Spread" in strategy_name or "Trap" in strategy_name:
-        if h_val > 0.55:
-            diagnostic_reasons.append(f"• **Conflicto de Régimen Fractal**: El activo es fuertemente tendencial (Hurst H = {h_val:.3f} > 0.55), haciendo riesgoso operar reversión a la media.")
-
-    if pf < 1.0:
-        diagnostic_reasons.append(f"• **Deficiencia de Expectativa Matemática**: Profit Factor = {pf:.2f} (< 1.0).")
-    elif pf < 1.15:
-        diagnostic_reasons.append(f"• **Margen de Fricción Insuficiente**: Profit Factor ({pf:.2f}) vulnerable a costos reales.")
-
-    if max_dd_val > 15.0:
-        diagnostic_reasons.append(f"• **Exceso de Drawdown**: Max Drawdown de {max_dd_val:.1f}% supera el límite institucional (< 15%).")
-
-    if not alpha_ok:
-        diagnostic_reasons.append(f"• **Fallo en el Test del Mono (p = {monkey_p:.4f})**: Indistinguible de un proceso aleatorio.")
-
-    if "🟢" not in dsr_verd and "🟡" not in dsr_verd:
-        diagnostic_reasons.append(f"• **Penalización por Data Mining (DSR)**: {dsr_verd} (Prob. Genuina {dsr_prob:.2%}), reflejando sobreajuste por N = {effective_n_trials} ensayos.")
-
-    if not diagnostic_reasons:
-        diagnostic_reasons.append("• La estrategia cumple con los estándares cuantitativos básicos.")
-
-    for reason in diagnostic_reasons:
-        st.markdown(reason)
-
-    # 2. Propuestas Concretas de Ajuste (Anti-Overfitting)
-    st.subheader("2. 💡 Propuestas Concretas de Ajuste (Anti-Overfitting)")
-
-    proposals = []
-    if "Connors" in strategy_name or "RSI(2)" in strategy_name:
-        proposals = [
-            {"id": 1, "title": "Bajar umbral RSI(2) a 5.0", "param_key": "rsi_threshold", "new_val": 5.0, "desc": "Filtra entradas prematuras exigiendo mayor sobreventa extrema."},
-            {"id": 2, "title": "Ajustar SMA de tendencia a 100", "param_key": "sma_trend_period", "new_val": 100, "desc": "Facilita participación en correcciones intermedias."},
-            {"id": 3, "title": "Ampliar SMA de salida a 10", "param_key": "sma_exit_period", "new_val": 10, "desc": "Incrementa permanencia para capturar rebotes y mejorar ratio R:R."},
-        ]
-    elif "Macro Trend" in strategy_name:
-        proposals = [
-            {"id": 1, "title": "Aumentar Threshold a 1.5 ATR", "param_key": "threshold", "new_val": 1.5, "desc": "Reduce falsas rupturas en mercados laterales."},
-            {"id": 2, "title": "Ajustar SMA Tendencia a 100", "param_key": "sma_trend_period", "new_val": 100, "desc": "Adapta el filtro a ciclos ágiles."},
-            {"id": 3, "title": "Ajustar SMA Salida a 8", "param_key": "sma_exit_period", "new_val": 8, "desc": "Optimiza velocidad de salida."},
-        ]
-    elif "Pair Spread" in strategy_name:
-        proposals = [
-            {"id": 1, "title": "Elevar Z-Score Entrada a 2.2", "param_key": "z_entry", "new_val": 2.2, "desc": "Exige mayor divergencia estadística."},
-            {"id": 2, "title": "Ampliar Lookback Z-Score a 40", "param_key": "lookback", "new_val": 40, "desc": "Estabiliza media de cointegración."},
-            {"id": 3, "title": "Ajustar Z-Score Stop a 2.5", "param_key": "z_stop", "new_val": 2.5, "desc": "Corta pérdidas rápidamente."},
-        ]
-    else:
-        numeric_kwargs = {k: v for k, v in effective_strategy_kwargs.items() if isinstance(v, (int, float, np.number)) and not isinstance(v, bool) and k not in ("rule_text", "custom_name", "seed")}
-        keys_list = list(numeric_kwargs.keys())
-        vals_list = list(numeric_kwargs.values())
-        
-        p1_key = keys_list[0] if keys_list else "rsi_thresh"
-        p1_val = _get_scalar_val(vals_list[0] if vals_list else 30.0, 30.0)
-        p2_key = keys_list[1] if len(keys_list) > 1 else p1_key
-        p3_key = keys_list[-1] if keys_list else "sma_exit"
-
-        proposals = [
-            {"id": 1, "title": f"Ajustar {p1_key} +20%", "param_key": p1_key, "new_val": round(p1_val * 1.2, 2) if p1_val > 0 else 36.0, "desc": "Reduce sensibilidad al ruido."},
-            {"id": 2, "title": f"Ajustar {p2_key} a 50", "param_key": p2_key, "new_val": 50, "desc": "Suaviza señal temporal."},
-            {"id": 3, "title": f"Optimizar {p3_key} a 10", "param_key": p3_key, "new_val": 10, "desc": "Mejora captura de beneficios."},
-        ]
-
-    for p in proposals:
-        st.markdown(f"**Opción {p['id']}: {p['title']}**  \n* {p['desc']}")
-
-    if not alpha_ok:
-        st.warning("⚠️ **Advertencia Anti-Overfitting (Test del Mono Fallido)**: El Test del Mono no superó p < 0.05. La teoría cuantitativa institucional advierte que **esta estrategia no debe rescatarse por parámetros**, ya que el resultado será sobreajuste puro.")
-
-    # 3. Botón Interactivo de Re-Testeo
-    st.subheader("3. 🧪 Botón Interactivo de Re-Testeo")
-
-    proposal_labels = [f"Opción {p['id']}: {p['title']}" for p in proposals]
-    selected_proposal_label = st.selectbox("Selecciona la propuesta a probar:", proposal_labels, key="rescue_proposal_selectbox")
-
-    col_bt1, col_bt2 = st.columns(2)
-    with col_bt1:
-        if st.button("🧪 Re-Testear con Nuevos Parámetros", type="primary", use_container_width=True, key="btn_execute_retest"):
-            chosen_p = next((p for p in proposals if f"Opción {p['id']}" in selected_proposal_label), proposals[0])
-            if "previous_audit_metrics" not in st.session_state:
-                st.session_state["previous_audit_metrics"] = {"sharpe": sharpe_net, "pf": pf, "dsr": dsr.get("deflated_sharpe", 0.0), "verdict": verdict, "n_trials": effective_n_trials}
-            if "active_rescue_kwargs" not in st.session_state:
-                st.session_state["active_rescue_kwargs"] = effective_strategy_kwargs.copy()
-            target_param = chosen_p["param_key"]
-            target_val = chosen_p["new_val"]
-            st.session_state["active_rescue_kwargs"][target_param] = target_val
-            if "retest_trials_added" not in st.session_state:
-                st.session_state["retest_trials_added"] = 0
-            st.session_state["retest_trials_added"] += 1
-            st.session_state["retest_performed"] = True
-            st.success(f"✅ Parámetro '{target_param}' actualizado a {target_val}. Ensayos N incrementados en +1 (Penalización DSR aplicada). Re-ejecutando...")
-            st.rerun()
-
-    with col_bt2:
-        if st.button("🔄 Restaurar Parámetros Originales", use_container_width=True, key="btn_reset_retest"):
-            st.session_state["retest_performed"] = False
-            st.session_state["retest_trials_added"] = 0
-            if "active_rescue_kwargs" in st.session_state:
-                del st.session_state["active_rescue_kwargs"]
-            if "previous_audit_metrics" in st.session_state:
-                del st.session_state["previous_audit_metrics"]
-            st.info("🔄 Parámetros restaurados al estado original.")
-            st.rerun()
-
-    if st.session_state.get("retest_performed", False) and "previous_audit_metrics" in st.session_state:
-        st.markdown("---")
-        st.markdown("### 📊 Comparativa: Antes vs. Después del Re-Testeo")
-        prev = st.session_state["previous_audit_metrics"]
-        comp_cols = st.columns(4)
-        comp_cols[0].metric("Sharpe Neto", f"{sharpe_net:.2f}", delta=f"{sharpe_net - prev['sharpe']:.2f}")
-        comp_cols[1].metric("Profit Factor", f"{pf:.2f}", delta=f"{pf - prev['pf']:.2f}")
-        comp_cols[2].metric("DSR Deflat.", f"{dsr.get('deflated_sharpe', 0):.2f}", delta=f"{dsr.get('deflated_sharpe', 0) - prev['dsr']:.2f}")
-        comp_cols[3].metric("Ensayos N (DSR)", f"{effective_n_trials}", delta=f"+1 (Penalizado)")
-        st.info(f"Dictamen Antes: **{prev['verdict']}** ➔ Dictamen Después: **{verdict}**")
-
-    st.markdown("---")
-    dsr_verdict = dsr.get("verdict", "🔴 DESCARTADA")
-    can_deploy = ("🟢" in dsr_verdict) or ("🟡" in dsr_verdict)
-
-    if can_deploy:
-        st.success("✅ La estrategia supera el filtro anti-minería (DSR 🟢/🟡). Se puede generar la documentación de despliegue.")
-        st.subheader("📦 Generador de Paquete de Despliegue (Fase 4)")
-    
-        regime_type = "TREND_MOMENTUM" if hurst.get("hurst_exponent", 0.5) > 0.55 else \
-                      ("MEAN_REVERSION" if hurst.get("hurst_exponent", 0.5) < 0.45 else "DEFENSIVE_CASH")
-    
-        deploy_payload = {
-            "name": f"{custom_strategy_name} - {symbol.replace('/', '-').replace(' ', '')}",
-            "asset_name": symbol,
-            "regime_type": regime_type,
-            "timeframe": f"{timeframe} - Cierre UTC",
-            "sharpe_ratio": round(sharpe_net, 2),
-            "wfer_pct": round(wfa.get("wfer_pct", 0), 1),
-            "p_value": round(monkey.get("p_value", 1.0), 4),
-            "hurst_exponent": round(hurst.get("hurst_exponent", 0.5), 3),
-            "cps_decay_pct": round(cps.get("one_bar_decay_pct", 0), 1),
-            "parameters": strategy_kwargs,
-            "entry_rules": [
-                f"[ ] Filtro Régimen: Hurst H {'> 0.55' if regime_type == 'TREND_MOMENTUM' else '< 0.45'} confirmado.",
-                f"[ ] Gatillo: {strategy_name} señales causales validadas.",
-                "[ ] Costos: Slippage + Comisión ≤ umbral tolerado.",
-            ],
-            "exit_rules": [
-                "[ ] Stop Loss estructural activado (ATR / Z-Score).",
-                "[ ] Take Profit / Trailing Stop según reglas de la estrategia.",
-                "[ ] Invalidación de régimen (cambio de Hurst).",
-            ],
-            "max_tolerable_slippage_bps": 12.0,
-            "commission_bps": ingestion.commission_bps,
-        }
-    
-        col_dl1, col_dl2 = st.columns(2)
-    
-        with col_dl1:
-            if st.button("📄 Generar Ficha Técnica Operativa (Markdown)", type="primary", use_container_width=True):
-                with st.spinner("Generando manual sistemático..."):
-                    phase4_pkg = generate_phase4_deployment_package(deploy_payload)
-                    manual_md = phase4_pkg["operational_manual_md"]
-                    st.download_button(
-                        label="⬇️ Descargar Manual Operativo (.md)",
-                        data=manual_md,
-                        file_name=f"MANUAL_OPERATIVO_{deploy_payload['name']}.md",
-                        mime="text/markdown",
-                        use_container_width=True,
+            with st.spinner(f"Descargando y normalizando {symbol} ({asset_class} {timeframe})..."):
+                try:
+                    ingestion = load_market_data(
+                        asset_class=asset_class,
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        years=years,
+                        min_years=min_years,
+                        strict_min_years=strict_min,
                     )
-                    with st.expander("Vista previa del Manual (primeros 3000 caracteres)"):
-                        st.code(manual_md[:3000] + ("..." if len(manual_md) > 3000 else ""), language="markdown")
-    
-        with col_dl2:
-            if st.button("📊 Generar Pine Script v5 (TradingView)", type="primary", use_container_width=True):
-                with st.spinner("Generando código Pine Script v5..."):
-                    phase4_pkg = generate_phase4_deployment_package(deploy_payload)
-                    pine_code = phase4_pkg["pine_script_v5"]
-                    st.download_button(
-                        label="⬇️ Descargar Pine Script v5 (.pine)",
-                        data=pine_code,
-                        file_name=f"{deploy_payload['name']}_QuantLab.pine",
-                        mime="text/plain",
-                        use_container_width=True,
-                    )
-                    with st.expander("Vista previa del Pine Script (primeras 100 líneas)"):
-                        st.code("\n".join(pine_code.splitlines()[:100]) + ("..." if len(pine_code.splitlines()) > 100 else ""), language="text")
-    else:
-        st.error("🔴 La estrategia **NO supera** el filtro anti-minería de datos (DSR 🔴 DESCARTADA). "
-                 "No se genera documentación de despliegue institucional. "
-                 "Considere: reducir N (ensayos), mejorar calidad de datos, cambiar de régimen o descartar la estrategia.")
+                    df = ingestion.df.copy()
+                except Exception as e:
+                    st.error(f"❌ Error en ingesta de datos: {e}")
+                    st.stop()
 
-    st.markdown("---")
-    st.caption("QuantLab Institutional – Auditoría Cuantitativa Forense | Basado en Pardo (2008), López de Prado (2014, 2018), Aronson (2006), Grossman & Zhou (1993)")
+            with st.expander("📋 Ficha de Trazabilidad de Datos", expanded=True):
+                ingestion.print_banner()
+                col1, col2, col3, col4 = st.columns(4)
+                col1.metric("Proveedor", ingestion.provider_used)
+                col2.metric("Velas cerradas", f"{ingestion.rows:,}")
+                col3.metric("Rango temporal", f"{ingestion.span_years:.2f} años")
+                col4.metric("≥ 5 años", "✅ VERIFICADO" if ingestion.is_min_span_valid else "⚠️ INSUFICIENTE")
+                st.caption(f"UTC: {ingestion.start_utc} → {ingestion.end_utc} | Costos: {ingestion.commission_bps:.1f} bps comm + {ingestion.slippage_bps:.1f} bps slip")
+            if strategy_name == "Personalizada (Escribir regla)":
+                strategy_fn = custom_rule_strategy
+            else:
+                strategy_fn = STRATEGY_MAP.get(strategy_name, macro_trend_momentum)
+
+            param_items = [item for item in strategy_kwargs.items() if not isinstance(item[1], (str, bool)) and item[0] not in ("rule_text", "custom_name", "seed")]
+            robust_param1 = param_items[0] if param_items else ("rsi_thresh", 30.0)
+            robust_param2 = param_items[1] if len(param_items) > 1 else robust_param1
+            param_grid = build_param_grid(strategy_kwargs)
+
+            with st.spinner("Ejecutando batería de tortura estadística (WFA, Robustez, Mono, CPCV, CPS, Hurst, OU, DSR)..."):
+                try:
+                    audit_result = run_institutional_audit(
+                        ingestion=ingestion,
+                        strategy_fn=strategy_fn,
+                        strategy_kwargs=effective_strategy_kwargs,
+                        param_grid=param_grid,
+                        robust_param1=robust_param1,
+                        robust_param2=robust_param2,
+                    )
+                except Exception as e:
+                    tb_str = traceback.format_exc()
+                    st.error(f"❌ Error en auditoría: {e}\n```python\n{tb_str}\n```")
+                    st.stop()
+
+            # Cálculo de Max Drawdown y recalibración de DSR con ensayos efectivos (penalizados si hubo retest)
+            try:
+                bt_diag = strategy_fn(df, **effective_strategy_kwargs, slippage_bps=ingestion.slippage_bps, commission_bps=ingestion.commission_bps)
+                eq_diag = bt_diag.equity_curve
+                roll_max_diag = eq_diag.cummax()
+                dd_diag = ((eq_diag - roll_max_diag) / roll_max_diag) * 100.0
+                max_dd_val = abs(float(dd_diag.min())) if len(dd_diag) > 0 else 0.0
+            except Exception:
+                max_dd_val = 0.0
+
+            dsr = deflated_sharpe_ratio(bt_diag.net_returns if 'bt_diag' in locals() else df["close"].pct_change().dropna(), n_trials=effective_n_trials, annualization=annualization)
+            monkey = audit_result.get("monkey_test", {})
+            hurst = audit_result.get("hurst", {})
+            ou = audit_result.get("ornstein_uhlenbeck", {})
+            wfa = audit_result.get("wfa", {})
+            robust = audit_result.get("robustness", {})
+            cpcv = audit_result.get("cpcv", {})
+            cps = audit_result.get("cps", {})
+            verdict = audit_result.get("verdict", "DESCONOCIDO")
+            sharpe_net = audit_result.get("sharpe_net", 0.0)
+
+            # Extracción segura de Profit Factor (pf) con cálculo de respaldo si no está presente
+            pf = audit_result.get("profit_factor", audit_result.get("pf", 0.0))
+            if pf is None or pf == 0.0:
+                gross_profit = audit_result.get("gross_profit", 0.0)
+                gross_loss = audit_result.get("gross_loss", 0.0)
+                if gross_loss and gross_loss != 0.0:
+                    pf = abs(gross_profit / gross_loss)
+                else:
+                    metrics = audit_result.get("metrics", {})
+                    pf = metrics.get("profit_factor", metrics.get("pf", 1.0))
+
+            st.markdown("---")
+            with st.expander("🧩 Core Logic Estructurado que Ejecutó el Backtest", expanded=True):
+                core_logic_display = {
+                    "Estrategia Seleccionada": strategy_name,
+                    "Nombre Asignado": custom_strategy_name,
+                    "Regla / Lógica en Lenguaje Natural": custom_rule_text if strategy_name == "Personalizada (Escribir regla)" else f"Preset Institucional: {strategy_name}",
+                    "Parámetros Configurados": strategy_kwargs,
+                    "Modelo Temporal": "Cero Look-Ahead Bias: Generación al cierre (t), ejecución en apertura siguiente (t+1)",
+                    "Gestión de Riesgo": f"Capital: ${account_capital:,.2f} | Riesgo por trade: {risk_pct_trade}% | Fricciones: Comisión y Slippage reales"
+                }
+                st.json(core_logic_display)
+
+            st.markdown("---")
+            st.header("📈 Dictamen de Auditoría Institucional")
+
+            def style_verdict(verdict: str) -> str:
+                if "🟢" in verdict:
+                    return f'<span style="color:#00E676;font-weight:700;font-size:1.2rem;">{verdict}</span>'
+                if "🟡" in verdict:
+                    return f'<span style="color:#FFB300;font-weight:700;font-size:1.2rem;">{verdict}</span>'
+                return f'<span style="color:#FF1744;font-weight:700;font-size:1.2rem;">{verdict}</span>'
+
+            col_verdict, col_prob, col_sharpe = st.columns([2, 1, 1])
+            with col_verdict:
+                st.markdown("### Semáforo DSR (Anti-Minería de Datos)")
+                st.markdown(style_verdict(dsr.get("verdict", "🔴 DESCARTADA")), unsafe_allow_html=True)
+                st.caption(f"Probabilidad genuina (p): **{dsr.get('prob_genuine', 0):.2%}**  \n"
+                           f"Sharpe observado: **{dsr.get('observed_sharpe', 0):.2f}**  \n"
+                           f"Sharpe deflactado: **{dsr.get('deflated_sharpe', 0):.2f}**  \n"
+                           f"E[max SR|null] (N={dsr.get('n_trials', '?')}): **{dsr.get('expected_max_sharpe_null', 0):.2f}**")
+
+            with col_prob:
+                st.metric("Prob. Genuina (p)", f"{dsr.get('prob_genuine', 0):.2%}",
+                          "Probabilidad de que el Sharpe observado no sea producto de sesgada selección.")
+                st.metric("Asimetría (γ₃)", f"{dsr.get('skewness', 0):.3f}", "Asimetría de retornos.")
+                st.metric("Curtosis (γ₄)", f"{dsr.get('kurtosis', 0):.3f}", "Curtosis (normal = 3.0).")
+
+            with col_sharpe:
+                st.metric("Sharpe Neto (anual.)", f"{sharpe_net:.2f}", "Sharpe neto de costos.")
+                st.metric("Profit Factor", f"{pf:.2f}", "Ganancias brutas / |Pérdidas brutas|.")
+
+            st.markdown("---")
+            st.subheader("🐒 Test del Mono / White's Reality Check (1,000 permutaciones)")
+            col_m1, col_m2, col_m3 = st.columns(3)
+            col_m1.metric("p-value Sharpe", f"{monkey.get('p_value', 1.0):.5f}", "Proporción de permutaciones que igualan o superan el Sharpe observado.")
+            col_m2.metric("Alpha Validado", "✅ SÍ" if monkey.get("alpha_validated") else "❌ NO", "p < 0.05 y Sharpe > 0 ⇒ Alpha genuino.")
+            col_m3.metric("Sharpe Observado", f"{monkey.get('observed_sharpe', 0):.2f}", "Sharpe anualizado vs distribución nula.")
+            with st.expander("Detalles de la distribución nula (percentiles)"):
+                st.json(monkey.get("percentiles", {}))
+
+            st.subheader("🧬 Análisis de Régimen Estocástico (ADN del Activo)")
+            col_h1, col_h2, col_h3, col_h4 = st.columns(4)
+            col_h1.metric("Exponente Hurst (H)", f"{hurst.get('hurst_exponent', 0):.3f}", "H > 0.55 ⇒ Tendencia | H < 0.45 ⇒ Reversión | H ≈ 0.50 ⇒ Ruido.")
+            col_h2.metric("R² Ajuste Log-Log", f"{hurst.get('r_squared', 0):.3f}", "Calidad del escalamiento.")
+            col_h3.metric("Régimen", hurst.get('regime', 'N/A'), "Clasificación automática fractal.")
+            col_h4.metric("Vida Media OU (velas)", f"{ou.get('half_life_bars', float('inf')):.1f}", "Tiempo medio de reversión (Ornstein-Uhlenbeck).")
+            with st.expander("Parámetros OU completos"):
+                st.json({k: (v if not isinstance(v, float) or not (v == float('inf') or v != v) else "inf") for k, v in ou.items()})
+
+            st.subheader("📋 Resumen de Validación por Fases")
+            phase_cols = st.columns(4)
+            phase_cols[0].metric("Fase 1 (WFA + Robustez + Mono)", "✅ PASS" if all([wfa.get("is_adaptable"), robust.get("is_robust"), monkey.get("alpha_validated")]) else "❌ FAIL")
+            phase_cols[1].metric("WFER (Pardo)", f"{wfa.get('wfer_pct', 0):.1f}%", "Walk-Forward Efficiency Ratio ≥ 50%")
+            phase_cols[2].metric("Robustez ±5%", robust.get("status", "N/A"), "Estabilidad de parámetros")
+            phase_cols[3].metric("CPS Latencia (1 vela)", f"{cps.get('one_bar_decay_pct', 0):.1f}% caída PF", "Penalización por retardo ≤ 25%")
+
+            phase_cols2 = st.columns(4)
+            phase_cols2[0].metric("CPCV (Prado)", f"{cpcv.get('pct_positive_paths', 0):.0f}% paths > 0", "Combinatorial Purged CV")
+            phase_cols2[1].metric("Estado CPCV", cpcv.get("status", "N/A"))
+            phase_cols2[2].metric("Dictamen Final", verdict, "Veredicto global")
+            phase_cols2[3].metric("Fase 4 Despliegue", "🟢 LISTO" if verdict == "INSTITUTIONAL_ALPHA_APPROVED" else "🔴 BLOQUEADO", "Genera manual y Pine Script solo si aprueba Fase 1 y 2.")
+
+            st.markdown("---")
+            st.header("🛠️ Diagnóstico de Rescate y Re-Testeo (Anti-Overfitting)")
+
+            # 1. Diagnóstico Inteligente de Fallos
+            st.subheader("1. 🧠 Diagnóstico Inteligente de Fallos")
+
+            h_val = hurst.get('hurst_exponent', 0.5)
+            monkey_p = monkey.get('p_value', 1.0)
+            alpha_ok = monkey.get('alpha_validated', False)
+            dsr_prob = dsr.get('prob_genuine', 0.0)
+            dsr_verd = dsr.get('verdict', '🔴 DESCARTADA')
+
+            diagnostic_reasons = []
+
+            if "Trend" in strategy_name or "Momentum" in strategy_name:
+                if h_val < 0.48:
+                    diagnostic_reasons.append(f"• **Conflicto de Régimen Fractal**: El activo presenta reversión a la media (Hurst H = {h_val:.3f} < 0.48), mientras que la estrategia es de tendencia.")
+                elif 0.48 <= h_val <= 0.53:
+                    diagnostic_reasons.append(f"• **Régimen de Ruido Aleatorio**: El Hurst H = {h_val:.3f} indica ausencia de memoria estadística clara.")
+            elif "Mean Reversion" in strategy_name or "Connors" in strategy_name or "Pair Spread" in strategy_name or "Trap" in strategy_name:
+                if h_val > 0.55:
+                    diagnostic_reasons.append(f"• **Conflicto de Régimen Fractal**: El activo es fuertemente tendencial (Hurst H = {h_val:.3f} > 0.55), haciendo riesgoso operar reversión a la media.")
+
+            if pf < 1.0:
+                diagnostic_reasons.append(f"• **Deficiencia de Expectativa Matemática**: Profit Factor = {pf:.2f} (< 1.0).")
+            elif pf < 1.15:
+                diagnostic_reasons.append(f"• **Margen de Fricción Insuficiente**: Profit Factor ({pf:.2f}) vulnerable a costos reales.")
+
+            if max_dd_val > 15.0:
+                diagnostic_reasons.append(f"• **Exceso de Drawdown**: Max Drawdown de {max_dd_val:.1f}% supera el límite institucional (< 15%).")
+
+            if not alpha_ok:
+                diagnostic_reasons.append(f"• **Fallo en el Test del Mono (p = {monkey_p:.4f})**: Indistinguible de un proceso aleatorio.")
+
+            if "🟢" not in dsr_verd and "🟡" not in dsr_verd:
+                diagnostic_reasons.append(f"• **Penalización por Data Mining (DSR)**: {dsr_verd} (Prob. Genuina {dsr_prob:.2%}), reflejando sobreajuste por N = {effective_n_trials} ensayos.")
+
+            if not diagnostic_reasons:
+                diagnostic_reasons.append("• La estrategia cumple con los estándares cuantitativos básicos.")
+
+            for reason in diagnostic_reasons:
+                st.markdown(reason)
+
+            # 2. Propuestas Concretas de Ajuste (Anti-Overfitting)
+            st.subheader("2. 💡 Propuestas Concretas de Ajuste (Anti-Overfitting)")
+
+            proposals = []
+            if "Connors" in strategy_name or "RSI(2)" in strategy_name:
+                proposals = [
+                    {"id": 1, "title": "Bajar umbral RSI(2) a 5.0", "param_key": "rsi_threshold", "new_val": 5.0, "desc": "Filtra entradas prematuras exigiendo mayor sobreventa extrema."},
+                    {"id": 2, "title": "Ajustar SMA de tendencia a 100", "param_key": "sma_trend_period", "new_val": 100, "desc": "Facilita participación en correcciones intermedias."},
+                    {"id": 3, "title": "Ampliar SMA de salida a 10", "param_key": "sma_exit_period", "new_val": 10, "desc": "Incrementa permanencia para capturar rebotes y mejorar ratio R:R."},
+                ]
+            elif "Macro Trend" in strategy_name:
+                proposals = [
+                    {"id": 1, "title": "Aumentar Threshold a 1.5 ATR", "param_key": "threshold", "new_val": 1.5, "desc": "Reduce falsas rupturas en mercados laterales."},
+                    {"id": 2, "title": "Ajustar SMA Tendencia a 100", "param_key": "sma_trend_period", "new_val": 100, "desc": "Adapta el filtro a ciclos ágiles."},
+                    {"id": 3, "title": "Ajustar SMA Salida a 8", "param_key": "sma_exit_period", "new_val": 8, "desc": "Optimiza velocidad de salida."},
+                ]
+            elif "Pair Spread" in strategy_name:
+                proposals = [
+                    {"id": 1, "title": "Elevar Z-Score Entrada a 2.2", "param_key": "z_entry", "new_val": 2.2, "desc": "Exige mayor divergencia estadística."},
+                    {"id": 2, "title": "Ampliar Lookback Z-Score a 40", "param_key": "lookback", "new_val": 40, "desc": "Estabiliza media de cointegración."},
+                    {"id": 3, "title": "Ajustar Z-Score Stop a 2.5", "param_key": "z_stop", "new_val": 2.5, "desc": "Corta pérdidas rápidamente."},
+                ]
+            else:
+                numeric_kwargs = {k: v for k, v in effective_strategy_kwargs.items() if isinstance(v, (int, float, np.number)) and not isinstance(v, bool) and k not in ("rule_text", "custom_name", "seed")}
+                keys_list = list(numeric_kwargs.keys())
+                vals_list = list(numeric_kwargs.values())
+
+                p1_key = keys_list[0] if keys_list else "rsi_thresh"
+                p1_val = _get_scalar_val(vals_list[0] if vals_list else 30.0, 30.0)
+                p2_key = keys_list[1] if len(keys_list) > 1 else p1_key
+                p3_key = keys_list[-1] if keys_list else "sma_exit"
+
+                proposals = [
+                    {"id": 1, "title": f"Ajustar {p1_key} +20%", "param_key": p1_key, "new_val": round(p1_val * 1.2, 2) if p1_val > 0 else 36.0, "desc": "Reduce sensibilidad al ruido."},
+                    {"id": 2, "title": f"Ajustar {p2_key} a 50", "param_key": p2_key, "new_val": 50, "desc": "Suaviza señal temporal."},
+                    {"id": 3, "title": f"Optimizar {p3_key} a 10", "param_key": p3_key, "new_val": 10, "desc": "Mejora captura de beneficios."},
+                ]
+
+            for p in proposals:
+                st.markdown(f"**Opción {p['id']}: {p['title']}**  \n* {p['desc']}")
+
+            if not alpha_ok:
+                st.warning("⚠️ **Advertencia Anti-Overfitting (Test del Mono Fallido)**: El Test del Mono no superó p < 0.05. La teoría cuantitativa institucional advierte que **esta estrategia no debe rescatarse por parámetros**, ya que el resultado será sobreajuste puro.")
+
+            # 3. Botón Interactivo de Re-Testeo
+            st.subheader("3. 🧪 Botón Interactivo de Re-Testeo")
+
+            proposal_labels = [f"Opción {p['id']}: {p['title']}" for p in proposals]
+            selected_proposal_label = st.selectbox("Selecciona la propuesta a probar:", proposal_labels, key="rescue_proposal_selectbox")
+
+            col_bt1, col_bt2 = st.columns(2)
+            with col_bt1:
+                if st.button("🧪 Re-Testear con Nuevos Parámetros", type="primary", use_container_width=True, key="btn_execute_retest"):
+                    chosen_p = next((p for p in proposals if f"Opción {p['id']}" in selected_proposal_label), proposals[0])
+                    if "previous_audit_metrics" not in st.session_state:
+                        st.session_state["previous_audit_metrics"] = {"sharpe": sharpe_net, "pf": pf, "dsr": dsr.get("deflated_sharpe", 0.0), "verdict": verdict, "n_trials": effective_n_trials}
+                    if "active_rescue_kwargs" not in st.session_state:
+                        st.session_state["active_rescue_kwargs"] = effective_strategy_kwargs.copy()
+                    target_param = chosen_p["param_key"]
+                    target_val = chosen_p["new_val"]
+                    st.session_state["active_rescue_kwargs"][target_param] = target_val
+                    if "retest_trials_added" not in st.session_state:
+                        st.session_state["retest_trials_added"] = 0
+                    st.session_state["retest_trials_added"] += 1
+                    st.session_state["retest_performed"] = True
+                    st.success(f"✅ Parámetro '{target_param}' actualizado a {target_val}. Ensayos N incrementados en +1 (Penalización DSR aplicada). Re-ejecutando...")
+                    st.rerun()
+
+            with col_bt2:
+                if st.button("🔄 Restaurar Parámetros Originales", use_container_width=True, key="btn_reset_retest"):
+                    st.session_state["retest_performed"] = False
+                    st.session_state["retest_trials_added"] = 0
+                    if "active_rescue_kwargs" in st.session_state:
+                        del st.session_state["active_rescue_kwargs"]
+                    if "previous_audit_metrics" in st.session_state:
+                        del st.session_state["previous_audit_metrics"]
+                    st.info("🔄 Parámetros restaurados al estado original.")
+                    st.rerun()
+
+            if st.session_state.get("retest_performed", False) and "previous_audit_metrics" in st.session_state:
+                st.markdown("---")
+                st.markdown("### 📊 Comparativa: Antes vs. Después del Re-Testeo")
+                prev = st.session_state["previous_audit_metrics"]
+                comp_cols = st.columns(4)
+                comp_cols[0].metric("Sharpe Neto", f"{sharpe_net:.2f}", delta=f"{sharpe_net - prev['sharpe']:.2f}")
+                comp_cols[1].metric("Profit Factor", f"{pf:.2f}", delta=f"{pf - prev['pf']:.2f}")
+                comp_cols[2].metric("DSR Deflat.", f"{dsr.get('deflated_sharpe', 0):.2f}", delta=f"{dsr.get('deflated_sharpe', 0) - prev['dsr']:.2f}")
+                comp_cols[3].metric("Ensayos N (DSR)", f"{effective_n_trials}", delta=f"+1 (Penalizado)")
+                st.info(f"Dictamen Antes: **{prev['verdict']}** ➔ Dictamen Después: **{verdict}**")
+
+            st.markdown("---")
+            dsr_verdict = dsr.get("verdict", "🔴 DESCARTADA")
+            can_deploy = ("🟢" in dsr_verdict) or ("🟡" in dsr_verdict)
+
+            if can_deploy:
+                st.success("✅ La estrategia supera el filtro anti-minería (DSR 🟢/🟡). Se puede generar la documentación de despliegue.")
+                st.subheader("📦 Generador de Paquete de Despliegue (Fase 4)")
+
+                regime_type = "TREND_MOMENTUM" if hurst.get("hurst_exponent", 0.5) > 0.55 else \
+                              ("MEAN_REVERSION" if hurst.get("hurst_exponent", 0.5) < 0.45 else "DEFENSIVE_CASH")
+
+                deploy_payload = {
+                    "name": f"{custom_strategy_name} - {symbol.replace('/', '-').replace(' ', '')}",
+                    "asset_name": symbol,
+                    "regime_type": regime_type,
+                    "timeframe": f"{timeframe} - Cierre UTC",
+                    "sharpe_ratio": round(sharpe_net, 2),
+                    "wfer_pct": round(wfa.get("wfer_pct", 0), 1),
+                    "p_value": round(monkey.get("p_value", 1.0), 4),
+                    "hurst_exponent": round(hurst.get("hurst_exponent", 0.5), 3),
+                    "cps_decay_pct": round(cps.get("one_bar_decay_pct", 0), 1),
+                    "parameters": strategy_kwargs,
+                    "entry_rules": [
+                        f"[ ] Filtro Régimen: Hurst H {'> 0.55' if regime_type == 'TREND_MOMENTUM' else '< 0.45'} confirmado.",
+                        f"[ ] Gatillo: {strategy_name} señales causales validadas.",
+                        "[ ] Costos: Slippage + Comisión ≤ umbral tolerado.",
+                    ],
+                    "exit_rules": [
+                        "[ ] Stop Loss estructural activado (ATR / Z-Score).",
+                        "[ ] Take Profit / Trailing Stop según reglas de la estrategia.",
+                        "[ ] Invalidación de régimen (cambio de Hurst).",
+                    ],
+                    "max_tolerable_slippage_bps": 12.0,
+                    "commission_bps": ingestion.commission_bps,
+                }
+
+                col_dl1, col_dl2 = st.columns(2)
+
+                with col_dl1:
+                    if st.button("📄 Generar Ficha Técnica Operativa (Markdown)", type="primary", use_container_width=True):
+                        with st.spinner("Generando manual sistemático..."):
+                            phase4_pkg = generate_phase4_deployment_package(deploy_payload)
+                            manual_md = phase4_pkg["operational_manual_md"]
+                            st.download_button(
+                                label="⬇️ Descargar Manual Operativo (.md)",
+                                data=manual_md,
+                                file_name=f"MANUAL_OPERATIVO_{deploy_payload['name']}.md",
+                                mime="text/markdown",
+                                use_container_width=True,
+                            )
+                            with st.expander("Vista previa del Manual (primeros 3000 caracteres)"):
+                                st.code(manual_md[:3000] + ("..." if len(manual_md) > 3000 else ""), language="markdown")
+
+                with col_dl2:
+                    if st.button("📊 Generar Pine Script v5 (TradingView)", type="primary", use_container_width=True):
+                        with st.spinner("Generando código Pine Script v5..."):
+                            phase4_pkg = generate_phase4_deployment_package(deploy_payload)
+                            pine_code = phase4_pkg["pine_script_v5"]
+                            st.download_button(
+                                label="⬇️ Descargar Pine Script v5 (.pine)",
+                                data=pine_code,
+                                file_name=f"{deploy_payload['name']}_QuantLab.pine",
+                                mime="text/plain",
+                                use_container_width=True,
+                            )
+                            with st.expander("Vista previa del Pine Script (primeras 100 líneas)"):
+                                st.code("\n".join(pine_code.splitlines()[:100]) + ("..." if len(pine_code.splitlines()) > 100 else ""), language="text")
+            else:
+                st.error("🔴 La estrategia **NO supera** el filtro anti-minería de datos (DSR 🔴 DESCARTADA). "
+                         "No se genera documentación de despliegue institucional. "
+                         "Considere: reducir N (ensayos), mejorar calidad de datos, cambiar de régimen o descartar la estrategia.")
+
+            st.markdown("---")
+            st.caption("QuantLab Institutional – Auditoría Cuantitativa Forense | Basado en Pardo (2008), López de Prado (2014, 2018), Aronson (2006), Grossman & Zhou (1993)")
 
 
 
