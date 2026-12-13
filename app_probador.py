@@ -7,6 +7,7 @@ Ejecución: streamlit run app_probador.py
 from typing import Any
 import sys
 import os
+import gc
 import traceback
 from pathlib import Path
 
@@ -441,6 +442,101 @@ def build_param_grid(base_kwargs: dict) -> dict:
                 grid[k] = [round(max(0.0, scalar_v - 2*step), 3), round(max(0.0, scalar_v - step), 3), round(scalar_v, 3), round(scalar_v + step, 3), round(scalar_v + 2*step, 3)]
     return grid
 
+def process_csv_trades(series_pnl, broker_display_name, account_capital, broker_slip, broker_comm, broker_tail, rules_text):
+    n_trades = len(series_pnl)
+    if n_trades < 30:
+        error_dictamen = "🔴 MUESTRA INSUFICIENTE (< 30 trades)"
+        report_md = f"""# INFORME FORENSE DE HISTORIAL EXTERNO (CSV)
+**Bróker:** {broker_display_name} | **Registros/Trades:** {n_trades} | **Dictamen:** {error_dictamen}
+
+## 1. DICTAMEN DE CALIDAD
+**Advertencia Institucional:** El análisis se ha detenido debido a que el conjunto de datos consolidado contiene menos de 30 operaciones válidas (`{n_trades}` trades) o no presenta columnas reconocibles de precios (`Close`) o resultados (`PnL`/`Profit`/`Return`). Para evitar informes engañosos, la muestra ha sido rechazada.
+
+*Generado por QuantLab Institutional Audit Engine - 2026*
+"""
+        return {
+            "success": False,
+            "dictamen": error_dictamen,
+            "n_trades": n_trades,
+            "pf_orig": 0.0,
+            "pf_stress": 0.0,
+            "max_dd_s": 0.0,
+            "best_bps": 0.0,
+            "p_value": 1.0,
+            "observed_sharpe": 0.0,
+            "eq_orig": [],
+            "eq_stress": [],
+            "report_md": report_md,
+            "broker_display_name": broker_display_name
+        }
+
+    eq_orig = [account_capital]
+    for p in series_pnl: eq_orig.append(eq_orig[-1] + float(p))
+    
+    wins_o = series_pnl[series_pnl > 0]
+    loss_o = series_pnl[series_pnl < 0]
+    pf_orig = float(wins_o.sum()) / float(abs(loss_o.sum())) if len(loss_o) > 0 else 999.0
+    
+    s_rate, c_rate, tail = broker_slip / 10000.0, broker_comm / 10000.0, broker_tail
+    th_tail = np.percentile(series_pnl, 15) if len(series_pnl) > 10 else 0.0
+    pnl_stress = [float(p) - (10000.0 * c_rate) - (10000.0 * s_rate * (tail if p < th_tail else 1.0)) for p in series_pnl]
+    eq_stress = [account_capital]
+    for p in pnl_stress: eq_stress.append(eq_stress[-1] + p)
+    
+    wins_s = np.array(pnl_stress)[np.array(pnl_stress) > 0]
+    loss_s = np.array(pnl_stress)[np.array(pnl_stress) < 0]
+    pf_stress = float(wins_s.sum()) / float(abs(loss_s.sum())) if len(loss_s) > 0 else 999.0
+    
+    arr_s = np.array(eq_stress)
+    max_dd_s = abs(float(((arr_s - np.maximum.accumulate(arr_s)) / np.maximum.accumulate(arr_s) * 100.0).min()))
+    best_bps = (sum(series_pnl) / (len(series_pnl) * 10000.0)) * 10000.0 if len(series_pnl) > 0 else 0.0
+    
+    observed_sharpe = (np.mean(series_pnl) / np.std(series_pnl, ddof=1)) * np.sqrt(252) if np.std(series_pnl, ddof=1) > 0 else 0.0
+    np.random.seed(42)
+    perm_sharpes = []
+    for _ in range(1000):
+        shuffled = np.random.permutation(series_pnl)
+        s_mean = np.mean(shuffled)
+        s_std = np.std(shuffled, ddof=1)
+        sh = (s_mean / s_std) * np.sqrt(252) if s_std > 0 else 0.0
+        perm_sharpes.append(sh)
+    p_value = float(np.mean(np.array(perm_sharpes) >= observed_sharpe))
+    
+    semaforo = "🟢 Robusto (Alta)" if best_bps > 15.0 and pf_stress > 1.15 else ("🟡 Sensible" if best_bps > 5.0 and pf_stress > 1.0 else "🔴 Frágil (Ruina)")
+    
+    rules_doc = rules_text.strip() if rules_text and rules_text.strip() else "No especificadas."
+    report_md = f"""# INFORME FORENSE DE HISTORIAL EXTERNO (CSV)
+**Bróker:** {broker_display_name} | **Registros/Trades:** {n_trades} | **BEST:** {best_bps:.2f} bps | **Semáforo:** {semaforo} | **p-value (Mono):** {p_value:.4f}
+
+## 1. REGLAS DE LA ESTRATEGIA
+{rules_doc}
+
+## 2. RESULTADOS ESTRESADOS Y TEST DEL MONO
+- **Profit Factor Original:** `{pf_orig:.2f}`
+- **Profit Factor Estresado:** `{pf_stress:.2f}`
+- **Max Drawdown Estresado:** `{max_dd_s:.2f}%`
+- **Métrica BEST:** `{best_bps:.2f} bps`
+- **Test del Mono (1,000 permutaciones, p-value):** `{p_value:.5f}` ({'Alpha Validado' if p_value < 0.05 else 'No Validado / Azar'})
+
+*Generado por QuantLab Institutional Audit Engine - 2026*
+"""
+    return {
+        "success": True,
+        "dictamen": semaforo,
+        "n_trades": n_trades,
+        "pf_orig": pf_orig,
+        "pf_stress": pf_stress,
+        "max_dd_s": max_dd_s,
+        "best_bps": best_bps,
+        "p_value": p_value,
+        "observed_sharpe": observed_sharpe,
+        "eq_orig": eq_orig,
+        "eq_stress": eq_stress,
+        "report_md": report_md,
+        "broker_display_name": broker_display_name
+    }
+
+
 tab1, tab2 = st.tabs(["🔬 Laboratorio de Reglas y Backtest", "📂 Auditar CSV Externo (TradingView / MT5)"])
 
 with tab1:
@@ -467,6 +563,10 @@ with tab1:
         4. **Cómo Usar el Re-Testeo y Descargar el Código Pine Script / Manual:**
            - Utiliza el **Diagnóstico de Rescate y Re-Testeo** para aplicar ajustes guiados anti-overfitting y re-evaluar con penalización de ensayos.
            - Si la estrategia supera los filtros (🟢 o 🟡), genera y descarga la **Ficha Técnica Operativa (.md)** y el **Código Pine Script v5 (.pine)** para TradingView.
+
+        5. **📂 Cómo Usar la Auditoría de CSV Externo y Leer la Métrica BEST:**
+           - **Qué puedes esperar:** Sube 1 o varios CSVs (hasta 200 MB, tanto de operaciones cerradas de TradingView/MT5 como de velas OHLCV con reglas escritas) y pulsa el botón manual de inicio.
+           - **Qué significa BEST (Break-Even Slippage Tolerance):** Los *basis points* (bps) máximos de deslizamiento y spread extra que soporta la estrategia antes de que su esperanza matemática caiga a cero (🟢 > 15 bps robusto, 🟡 5–15 bps sensible, 🔴 < 5 bps frágil).
         """)
 
     if not run_audit:
@@ -838,10 +938,8 @@ with tab2:
     st.subheader("📂 Auditoría Forense de Historial Externo (TradingView / MT4 / MT5)")
     st.markdown("Esta sección somete operaciones ya exportadas a estrés real de bróker, cálculo de tolerancia al deslizamiento (BEST) y simulación de rachas.")
 
-    if "df_csv_externo" not in st.session_state:
-        st.session_state["df_csv_externo"] = None
     if "resultado_csv_externo" not in st.session_state:
-        st.session_state["resultado_csv_externo"] = False
+        st.session_state["resultado_csv_externo"] = None
 
     c1_up, c2_up = st.columns([3, 1])
     with c2_up:
@@ -850,9 +948,11 @@ with tab2:
             np.random.seed(42)
             pnl_demo = np.random.normal(loc=20.0, scale=110.0, size=120)
             pnl_demo[15], pnl_demo[50] = -400.0, -480.0
-            st.session_state["df_csv_externo"] = pd.DataFrame({"Trade": range(1, 121), "Profit": pnl_demo})
-            st.session_state["resultado_csv_externo"] = True
-            st.success("✅ ¡CSV de ejemplo (120 trades) cargado!")
+            series_demo = pd.Series(pnl_demo)
+            res_demo = process_csv_trades(series_demo, broker_display_name, account_capital, broker_slip, broker_comm, broker_tail, "Estrategia de Ejemplo Demo (120 trades)")
+            st.session_state["resultado_csv_externo"] = res_demo
+            gc.collect()
+            st.success("✅ ¡CSV de ejemplo (120 trades) cargado y auditado con éxito!")
             st.rerun()
 
     with st.form("form_auditoria_csv_externo", clear_on_submit=False):
@@ -863,7 +963,7 @@ with tab2:
             key="reglas_csv_input"
         )
         uploaded_files = st.file_uploader(
-            "Arrastra o selecciona uno o múltiples archivos CSV (trades o velas OHLC)",
+            "Arrastra o selecciona uno o múltiples archivos CSV (trades o velas OHLC, hasta 200 MB)",
             type=["csv"],
             accept_multiple_files=True,
             key="uploader_csv_externo"
@@ -871,12 +971,13 @@ with tab2:
         iniciar_analisis_csv = st.form_submit_button("🚀 Iniciar Análisis Forense de la Estrategia", type="primary", use_container_width=True)
 
     if iniciar_analisis_csv:
-        with st.spinner("Consolidando archivos y ejecutando auditoría forense..."):
+        with st.spinner("Consolidando archivos con engine='c', liberando RAM y ejecutando auditoría forense..."):
             try:
                 if uploaded_files:
-                    dfs = [pd.read_csv(f) for f in uploaded_files]
+                    dfs = [pd.read_csv(f, engine="c") for f in uploaded_files]
                     if dfs:
                         df_concat = pd.concat(dfs, ignore_index=True)
+                        gc.collect()
                         time_cols = [c for c in df_concat.columns if any(x in str(c).lower() for x in ["time", "date", "fecha", "timestamp", "datetime", "hora"])]
                         if time_cols:
                             t_col = time_cols[0]
@@ -886,91 +987,82 @@ with tab2:
                             except Exception:
                                 pass
                         df_concat = df_concat.drop_duplicates().reset_index(drop=True)
-                        st.session_state["df_csv_externo"] = df_concat
-                        st.success(f"✅ ¡Consolidación exitosa! Total de archivos: {len(uploaded_files)} | Total de filas consolidadas: {len(df_concat):,}")
-                st.session_state["resultado_csv_externo"] = True
+                        
+                        cols_lower = [str(c).lower() for c in df_concat.columns]
+                        has_ohlc = all(col in cols_lower for col in ["open", "high", "low", "close"])
+                        has_pnl = any(any(x in c for x in ["pnl", "profit", "gain", "return", "net"]) for c in cols_lower) or (len(df_concat.select_dtypes(include=[np.number]).columns) > 0)
+
+                        reglas_texto_actual = st.session_state.get("reglas_csv_input", "")
+
+                        if has_ohlc:
+                            st.info("ℹ️ Detectadas velas de precios (OHLC). Ejecutando regla escrita vía `custom_rule_strategy`...")
+                            if "volume" not in cols_lower:
+                                df_concat["volume"] = 1.0
+                            bt_res = custom_rule_strategy(
+                                df=df_concat,
+                                rule_text=reglas_texto_actual if reglas_texto_actual.strip() else "RSI < 30 and Close > SMA(200)",
+                                custom_name="Estrategia CSV OHLC",
+                                slippage_bps=broker_slip,
+                                commission_bps=broker_comm
+                            )
+                            series_pnl = (bt_res.net_returns * account_capital).dropna()
+                        elif has_pnl:
+                            col_pnl = next((c for c in df_concat.columns if any(x in str(c).lower() for x in ["pnl", "profit", "gain", "return", "net"])), df_concat.select_dtypes(include=[np.number]).columns[-1])
+                            series_pnl = pd.to_numeric(df_concat[col_pnl], errors="coerce").dropna()
+                        else:
+                            series_pnl = pd.Series([], dtype=float)
+
+                        del df_concat
+                        gc.collect()
+
+                        res_audit = process_csv_trades(series_pnl, broker_display_name, account_capital, broker_slip, broker_comm, broker_tail, reglas_texto_actual)
+                        st.session_state["resultado_csv_externo"] = res_audit
+                        gc.collect()
+                        st.success("✅ Análisis forense completado con éxito.")
+                else:
+                    st.warning("⚠️ Por favor, suba al menos un archivo CSV o cargue el ejemplo de demostración.")
             except Exception as e:
                 st.error(f"Error procesando archivos CSV: {e}")
 
-    df_work = st.session_state.get("df_csv_externo", None)
-    if df_work is not None and not df_work.empty and st.session_state.get("resultado_csv_externo", False):
+    res_out = st.session_state.get("resultado_csv_externo", None)
+    if res_out is not None and isinstance(res_out, dict):
         st.markdown("---")
-        try:
-            cols_lower = [str(c).lower() for c in df_work.columns]
-            has_ohlc = all(col in cols_lower for col in ["open", "high", "low", "close"])
+        if not res_out.get("success", True):
+            st.error(f"Dictamen: {res_out.get('dictamen', '🔴 MUESTRA INSUFICIENTE (< 30 trades)')}")
+            st.markdown(res_out.get("reporte_md", ""))
+            st.markdown("---")
+            st.download_button(
+                "⬇️ Descargar Informe Forense en Markdown (.md)",
+                data=res_out["reporte_md"],
+                file_name=f"INFORME_FORENSE_{res_out['broker_display_name'].replace(' ', '_')}.md",
+                mime="text/markdown",
+                use_container_width=True
+            )
+        else:
+            st.subheader("📊 Resultados de Estrés y Métricas Forenses")
+            mc1, mc2, mc3, mc4 = st.columns(4)
+            mc1.metric("Métrica BEST", f"{res_out['best_bps']:.2f} bps")
+            mc2.metric("Profit Factor", f"{res_out['pf_orig']:.2f} ➔ {res_out['pf_stress']:.2f}")
+            mc3.metric("Max DD Estresado", f"{res_out['max_dd_s']:.2f}%")
+            mc4.metric("Semáforo", res_out["dictamen"])
 
-            reglas_texto_actual = st.session_state.get("reglas_csv_input", "")
+            st.markdown("---")
+            st.subheader("📈 Curva de Capital: Original vs. Estresada (Submuestreada ≤ 1,000 puntos)")
+            eq_orig = res_out["eq_orig"]
+            eq_stress = res_out["eq_stress"]
+            step = max(1, len(eq_orig) // 1000)
+            eq_orig_plot = eq_orig[::step] if isinstance(eq_orig, list) else eq_orig.iloc[::step]
+            eq_stress_plot = eq_stress[::step] if isinstance(eq_stress, list) else eq_stress.iloc[::step]
+            st.line_chart(pd.DataFrame({"Original": eq_orig_plot, "Estresada": eq_stress_plot}))
 
-            if has_ohlc:
-                st.info("ℹ️ Detectadas velas de precios (OHLC). Ejecutando regla escrita vía `custom_rule_strategy`...")
-                if "volume" not in cols_lower:
-                    df_work["volume"] = 1.0
-                bt_res = custom_rule_strategy(
-                    df=df_work,
-                    rule_text=reglas_texto_actual if reglas_texto_actual.strip() else "RSI < 30 and Close > SMA(200)",
-                    custom_name="Estrategia CSV OHLC",
-                    slippage_bps=broker_slip,
-                    commission_bps=broker_comm
-                )
-                series_pnl = (bt_res.net_returns * account_capital).dropna().values
-            else:
-                col_pnl = next((c for c in df_work.columns if any(x in str(c).lower() for x in ["pnl", "profit", "gain", "return", "net"])), df_work.select_dtypes(include=[np.number]).columns[-1])
-                series_pnl = pd.to_numeric(df_work[col_pnl], errors="coerce").dropna().values
-
-            if len(series_pnl) > 0:
-                eq_orig = [account_capital]
-                for p in series_pnl: eq_orig.append(eq_orig[-1] + float(p))
-
-                wins_o = series_pnl[series_pnl > 0]
-                loss_o = series_pnl[series_pnl < 0]
-                pf_orig = float(wins_o.sum()) / float(abs(loss_o.sum())) if len(loss_o) > 0 else 999.0
-
-                s_rate, c_rate, tail = broker_slip / 10000.0, broker_comm / 10000.0, broker_tail
-                th_tail = np.percentile(series_pnl, 15) if len(series_pnl) > 10 else 0.0
-
-                pnl_stress = [float(p) - (10000.0 * c_rate) - (10000.0 * s_rate * (tail if p < th_tail else 1.0)) for p in series_pnl]
-                eq_stress = [account_capital]
-                for p in pnl_stress: eq_stress.append(eq_stress[-1] + p)
-
-                wins_s = np.array(pnl_stress)[np.array(pnl_stress) > 0]
-                loss_s = np.array(pnl_stress)[np.array(pnl_stress) < 0]
-                pf_stress = float(wins_s.sum()) / float(abs(loss_s.sum())) if len(loss_s) > 0 else 999.0
-
-                arr_s = np.array(eq_stress)
-                max_dd_s = abs(float(((arr_s - np.maximum.accumulate(arr_s)) / np.maximum.accumulate(arr_s) * 100.0).min()))
-                best_bps = (sum(series_pnl) / (len(series_pnl) * 10000.0)) * 10000.0 if len(series_pnl) > 0 else 0.0
-
-                semaforo = "🟢 Robusto (Alta)" if best_bps > 15.0 and pf_stress > 1.15 else ("🟡 Sensible" if best_bps > 5.0 and pf_stress > 1.0 else "🔴 Frágil (Ruina)")
-
-                st.subheader("📊 Resultados de Estrés y Métricas Forenses")
-                mc1, mc2, mc3, mc4 = st.columns(4)
-                mc1.metric("Métrica BEST", f"{best_bps:.2f} bps")
-                mc2.metric("Profit Factor", f"{pf_orig:.2f} ➔ {pf_stress:.2f}")
-                mc3.metric("Max DD Estresado", f"{max_dd_s:.2f}%")
-                mc4.metric("Semáforo", semaforo)
-
-                st.markdown("---")
-                st.subheader("📈 Curva de Capital: Original vs. Estresada")
-                st.line_chart(pd.DataFrame({"Original": eq_orig, "Estresada": eq_stress}))
-
-                rules_doc = reglas_texto_actual if reglas_texto_actual.strip() else "No especificadas."
-                report_md = f"""# INFORME FORENSE DE HISTORIAL EXTERNO (CSV)
-**Bróker:** {broker_display_name} | **Registros/Trades:** {len(series_pnl)} | **BEST:** {best_bps:.2f} bps | **Semáforo:** {semaforo}
-
-## 1. REGLAS DE LA ESTRATEGIA
-{rules_doc}
-
-## 2. RESULTADOS ESTRESADOS
-- **Profit Factor Original:** `{pf_orig:.2f}`
-- **Profit Factor Estresado:** `{pf_stress:.2f}`
-- **Max Drawdown Estresado:** `{max_dd_s:.2f}%`
-
-*Generado por QuantLab Institutional Audit Engine - 2026*
-"""
-                st.markdown("---")
-                st.download_button("⬇️ Descargar Informe Forense en Markdown (.md)", data=report_md, file_name=f"INFORME_FORENSE_{broker_display_name.replace(' ', '_')}.md", mime="text/markdown", use_container_width=True)
-        except Exception as e:
-            st.error(f"Error procesando auditoría forense: {e}")
+            st.markdown("---")
+            st.download_button(
+                "⬇️ Descargar Informe Forense en Markdown (.md)",
+                data=res_out["reporte_md"],
+                file_name=f"INFORME_FORENSE_{res_out['broker_display_name'].replace(' ', '_')}.md",
+                mime="text/markdown",
+                use_container_width=True
+            )
     else:
         st.info("ℹ️ Sube uno o varios archivos CSV (o haz clic en **'🧪 Cargar CSV de Ejemplo (120 trades)'**) y pulsa **'🚀 Iniciar Análisis Forense de la Estrategia'** para ver la auditoría.")
 
