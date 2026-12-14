@@ -558,6 +558,11 @@ def process_csv_trades(data_input, broker_display_name, account_capital, broker_
 
     rules_doc = rules_text.strip() if rules_text and rules_text.strip() else "No especificadas."
     
+    # Mensajes de interpretación extraídos fuera del f-string para evitar backslashes en expresiones
+    msg_robusto = 'La estrategia demuestra un borde estadístico genuino ($p < 0.05$) y una sólida tolerancia a los costos de fricción del bróker ($BEST \\ge 15\\text{ bps}$).'
+    msg_sensible = 'La estrategia demuestra un borde estadístico genuino ($p < 0.05$), aunque presenta sensibilidad moderada a los costos ($5 \\le BEST < 15\\text{ bps}$).'
+    msg_no_valida = 'La estrategia NO supera los filtros de robustez institucional. Presenta un $p$-value del Test del Mono $\\ge 0.05$ (explicable por azar), un Profit Factor estresado $\\le 1.0$, o una tolerancia a fricciones insuficiente ($BEST < 5\\text{ bps}$). Operarla en vivo con dinero real conlleva alto riesgo de ruina por costos de bróker.'
+    
     report_md = f"""# 🏛️ INFORME FORENSE INSTITUCIONAL DE HISTORIAL EXTERNO (CSV)
 
 ---
@@ -567,7 +572,7 @@ def process_csv_trades(data_input, broker_display_name, account_capital, broker_
 - **Total de Operaciones Analizadas:** `{n_trades}`
 - **Veredicto del Semáforo:** **{semaforo}**
 - **Interpretación Pedagógica:** 
-  {'La estrategia demuestra un borde estadístico genuino ($p < 0.05$) y una sólida tolerancia a los costos de fricción del bróker ($BEST \\ge 15\\text{ bps}$).' if best_bps >= 15.0 and p_value < 0.05 and pf_stress > 1.0 else ('La estrategia demuestra un borde estadístico genuino ($p < 0.05$), aunque presenta sensibilidad moderada a los costos ($5 \\le BEST < 15\\text{ bps}$).' if 5.0 <= best_bps < 15.0 and p_value < 0.05 and pf_stress > 1.0 else 'La estrategia NO supera los filtros de robustez institucional. Presenta un $p$-value del Test del Mono $\\ge 0.05$ (explicable por azar), un Profit Factor estresado $\\le 1.0$, o una tolerancia a fricciones insuficiente ($BEST < 5\\text{ bps}$). Operarla en vivo con dinero real conlleva alto riesgo de ruina por costos de bróker.')}
+  {msg_robusto if best_bps >= 15.0 and p_value < 0.05 and pf_stress > 1.0 else (msg_sensible if 5.0 <= best_bps < 15.0 and p_value < 0.05 and pf_stress > 1.0 else msg_no_valida)}
 
 ---
 
