@@ -445,45 +445,78 @@ def build_param_grid(base_kwargs: dict) -> dict:
 def process_csv_trades(data_input, broker_display_name, account_capital, broker_slip, broker_comm, broker_tail, rules_text):
     if isinstance(data_input, pd.DataFrame):
         df_clean = data_input.copy()
-        df_clean.columns = [str(c).strip().lower() for c in df_clean.columns]
+        df_clean.columns = [str(c).replace('<', '').replace('>', '').strip().lower() for c in df_clean.columns]
         cols_lower = list(df_clean.columns)
-        has_ohlc = all(col in cols_lower for col in ["open", "high", "low", "close"])
         
-        if has_ohlc:
-            if "volume" not in cols_lower:
-                df_clean["volume"] = 1.0
-            try:
-                bt_res = custom_rule_strategy(
-                    df=df_clean,
-                    rule_text=rules_text if rules_text and rules_text.strip() else "RSI < 30 and Close > SMA(200)",
-                    custom_name="Estrategia CSV OHLC",
-                    slippage_bps=broker_slip,
-                    commission_bps=broker_comm
-                )
-                series_pnl = (bt_res.net_returns * account_capital).dropna()
-            except Exception:
-                series_pnl = pd.Series([], dtype=float)
+        has_ohlc = any(col in cols_lower for col in ["open", "high", "low", "close", "price"])
+        pnl_cols = [c for c in cols_lower if any(x in c for x in ["pnl", "profit", "gain", "return", "net", "result"])]
+        
+        # PROHIBICIÓN ESTRICTA: NUNCA tomar precios crudos (velas OHLC) como PnL
+        if has_ohlc and not pnl_cols:
+            err_dict = "🔴 No Validada (Azar / Sin Edge)"
+            rep_md = f"""# 🏛️ INFORME FORENSE INSTITUCIONAL - BLOQUEO DE PRECIOS CRUDOS (CSV)
+**Bróker:** {broker_display_name} | **Dictamen:** {err_dict}
+
+## 1. Resumen Ejecutivo y Veredicto del Semáforo
+- **Veredicto:** 🔴 **No Validada (Azar / Sin Edge)** (Bloqueo por Precios Crudos)
+- **Explicación:** Se ha detectado un archivo CSV que contiene datos de precios de mercado / velas OHLC en lugar de un **historial de operaciones cerradas** (Profit & Loss / PnL). Tomar precios de mercado como ganancias de trading genera falsos Profit Factors (como el falso PF 999.00).
+
+## 2. Reglas Auditadas y Perfil de Fricción del Bróker
+- **Reglas Declaradas:** {rules_text if rules_text and rules_text.strip() else "No especificadas."}
+- **Fricción:** Comisión: {broker_comm} bps | Slippage: {broker_slip} bps.
+
+## 3. Hoja de Ruta de Mejora (3 Acciones Concretas)
+1. **Exportar Historial de Operaciones Cerradas:** Exporta desde TradingView Strategy Tester o MetaTrader 5 Report el CSV con la columna **Profit / PnL** de trades cerrados.
+2. **Evitar Uso de Precios como Ganancias:** No utilices precios de mercado (Close/Open) como vector de rendimiento financiero.
+3. **Re-Auditar:** Vuelve a cargar el CSV correcto en la Pestaña 2.
+"""
+            return {
+                "success": False, "dictamen": err_dict, "n_trades": 0,
+                "pf_orig": 0.0, "pf_stress": 0.0, "max_dd_s": 0.0, "best_bps": 0.0, "p_value": 1.0,
+                "observed_sharpe": 0.0, "eq_orig": [account_capital], "eq_stress": [account_capital],
+                "report_md": rep_md, "broker_display_name": broker_display_name
+            }
+        
+        if pnl_cols:
+            series_pnl = pd.to_numeric(df_clean[pnl_cols[0]], errors="coerce").dropna()
         else:
-            pnl_cols = [c for c in cols_lower if any(x in c for x in ["pnl", "profit", "gain", "return", "net"])]
-            if pnl_cols:
-                series_pnl = pd.to_numeric(df_clean[pnl_cols[0]], errors="coerce").dropna()
-            else:
-                num_cols = df_clean.select_dtypes(include=[np.number]).columns
-                series_pnl = pd.to_numeric(df_clean[num_cols[-1]], errors="coerce").dropna() if len(num_cols) > 0 else pd.Series([], dtype=float)
+            num_cols = df_clean.select_dtypes(include=[np.number]).columns
+            series_pnl = pd.to_numeric(df_clean[num_cols[-1]], errors="coerce").dropna() if len(num_cols) > 0 else pd.Series([], dtype=float)
     else:
         series_pnl = pd.Series(data_input).dropna()
 
     n_trades = len(series_pnl)
     if n_trades < 30:
-        err_dict = "🔴 MUESTRA INSUFICIENTE (< 30 trades)"
-        rep_md = f"# INFORME FORENSE DE HISTORIAL EXTERNO (CSV)\n**Bróker:** {broker_display_name} | **Trades:** {n_trades} | **Dictamen:** {err_dict}\n\n## 1. DICTAMEN\nMuestra rechazada por contener menos de 30 operaciones válidas.\n"
-        return {"success": False, "dictamen": err_dict, "n_trades": n_trades, "pf_orig": 0.0, "pf_stress": 0.0, "max_dd_s": 0.0, "best_bps": 0.0, "p_value": 1.0, "observed_sharpe": 0.0, "eq_orig": [account_capital], "eq_stress": [account_capital], "report_md": rep_md, "broker_display_name": broker_display_name}
+        err_dict = "🔴 No Validada (Azar / Sin Edge)"
+        rep_md = f"""# 🏛️ INFORME FORENSE INSTITUCIONAL - MUESTRA INSUFICIENTE (CSV)
+**Bróker:** {broker_display_name} | **Trades:** {n_trades} | **Dictamen:** {err_dict}
+
+## 1. Resumen Ejecutivo y Veredicto del Semáforo
+- **Veredicto:** 🔴 **No Validada (Azar / Sin Edge)** (Muestra Insuficiente < 30 trades)
+- **Explicación:** Se requieren al menos 30 trades independientes para significancia estadística.
+
+## 2. Hoja de Ruta de Mejora
+1. Extiende el periodo de backtest.
+2. Acumula al menos 50-100 operaciones.
+3. Re-audita el historial completo.
+"""
+        return {
+            "success": False, "dictamen": err_dict, "n_trades": n_trades,
+            "pf_orig": 0.0, "pf_stress": 0.0, "max_dd_s": 0.0, "best_bps": 0.0, "p_value": 1.0,
+            "observed_sharpe": 0.0, "eq_orig": [account_capital], "eq_stress": [account_capital],
+            "report_md": rep_md, "broker_display_name": broker_display_name
+        }
 
     eq_orig = [account_capital]
     for p in series_pnl: eq_orig.append(eq_orig[-1] + float(p))
     wins_o = series_pnl[series_pnl > 0]
     loss_o = series_pnl[series_pnl < 0]
-    pf_orig = float(wins_o.sum()) / float(abs(loss_o.sum())) if len(loss_o) > 0 and abs(loss_o.sum()) > 0 else (999.0 if len(wins_o) > 0 else 0.0)
+    
+    # ELIMINAR FALSO PF 999.00: Cap at 99.99 if no losses
+    if len(loss_o) == 0 or abs(loss_o.sum()) == 0:
+        pf_orig = 99.99 if len(wins_o) > 0 else 0.0
+    else:
+        pf_orig = float(wins_o.sum()) / float(abs(loss_o.sum()))
     
     s_rate, c_rate, tail = broker_slip / 10000.0, broker_comm / 10000.0, broker_tail
     th_tail = np.percentile(series_pnl, 15) if len(series_pnl) > 10 else 0.0
@@ -493,12 +526,19 @@ def process_csv_trades(data_input, broker_display_name, account_capital, broker_
     
     wins_s = np.array(pnl_stress)[np.array(pnl_stress) > 0]
     loss_s = np.array(pnl_stress)[np.array(pnl_stress) < 0]
-    pf_stress = float(wins_s.sum()) / float(abs(loss_s.sum())) if len(loss_s) > 0 and abs(loss_s.sum()) > 0 else (999.0 if len(wins_s) > 0 else 0.0)
+    
+    if len(loss_s) == 0 or abs(loss_s.sum()) == 0:
+        pf_stress = 99.99 if len(wins_s) > 0 else 0.0
+    else:
+        pf_stress = float(wins_s.sum()) / float(abs(loss_s.sum()))
     
     arr_s = np.array(eq_stress)
     max_dd_s = abs(float(((arr_s - np.maximum.accumulate(arr_s)) / np.maximum.accumulate(arr_s) * 100.0).min())) if len(arr_s) > 0 else 0.0
     best_bps = (sum(series_pnl) / (len(series_pnl) * account_capital)) * 10000.0 if len(series_pnl) > 0 and account_capital > 0 else 0.0
     
+    ev_orig = float(series_pnl.mean()) if len(series_pnl) > 0 else 0.0
+    ev_stress = float(np.mean(pnl_stress)) if len(pnl_stress) > 0 else 0.0
+
     observed_sharpe = (np.mean(series_pnl) / np.std(series_pnl, ddof=1)) * np.sqrt(252) if np.std(series_pnl, ddof=1) > 0 else 0.0
     np.random.seed(42)
     perm_sharpes = []
@@ -508,23 +548,66 @@ def process_csv_trades(data_input, broker_display_name, account_capital, broker_
         perm_sharpes.append((np.mean(shuffled) / s_std) * np.sqrt(252) if s_std > 0 else 0.0)
     p_value = float(np.mean(np.array(perm_sharpes) >= observed_sharpe))
     
-    semaforo = "🟢 Robusto (Alta)" if best_bps > 15.0 and pf_stress > 1.15 else ("🟡 Sensible" if best_bps > 5.0 and pf_stress > 1.0 else "🔴 Frágil (Ruina)")
+    # COHERENCIA ESTRICTA ENTRE SEMÁFORO Y TEST DEL MONO / BEST / PF
+    if p_value >= 0.05 or pf_stress <= 1.0 or best_bps < 5.0:
+        semaforo = "🔴 No Validada (Azar / Sin Edge)"
+    elif best_bps >= 15.0:
+        semaforo = "🟢 Robusto"
+    else:
+        semaforo = "🟡 Sensible a Costos"
+
     rules_doc = rules_text.strip() if rules_text and rules_text.strip() else "No especificadas."
     
-    report_md = f"""# INFORME FORENSE DE HISTORIAL EXTERNO (CSV)
-**Bróker:** {broker_display_name} | **Trades:** {n_trades} | **BEST:** {best_bps:.2f} bps | **Semáforo:** {semaforo} | **p-value (Mono):** {p_value:.4f}
+    report_md = f"""# 🏛️ INFORME FORENSE INSTITUCIONAL DE HISTORIAL EXTERNO (CSV)
 
-## 1. REGLAS DE LA ESTRATEGIA
-{rules_doc}
+---
 
-## 2. RESULTADOS ESTRESADOS Y TEST DEL MONO
-- **Profit Factor Original:** `{pf_orig:.2f}`
-- **Profit Factor Estresado:** `{pf_stress:.2f}`
-- **Max Drawdown Estresado:** `{max_dd_s:.2f}%`
-- **Métrica BEST:** `{best_bps:.2f} bps`
-- **Test del Mono (1,000 permutaciones, p-value):** `{p_value:.5f}` ({'Alpha Validado' if p_value < 0.05 else 'No Validado / Azar'})
+## 1. Resumen Ejecutivo y Veredicto del Semáforo
+- **Bróker Auditado:** `{broker_display_name}`
+- **Total de Operaciones Analizadas:** `{n_trades}`
+- **Veredicto del Semáforo:** **{semaforo}**
+- **Interpretación Pedagógica:** 
+  {'La estrategia demuestra un borde estadístico genuino ($p < 0.05$) y una sólida tolerancia a los costos de fricción del bróker ($BEST \\ge 15\\text{ bps}$).' if best_bps >= 15.0 and p_value < 0.05 and pf_stress > 1.0 else ('La estrategia demuestra un borde estadístico genuino ($p < 0.05$), aunque presenta sensibilidad moderada a los costos ($5 \\le BEST < 15\\text{ bps}$).' if 5.0 <= best_bps < 15.0 and p_value < 0.05 and pf_stress > 1.0 else 'La estrategia NO supera los filtros de robustez institucional. Presenta un $p$-value del Test del Mono $\\ge 0.05$ (explicable por azar), un Profit Factor estresado $\\le 1.0$, o una tolerancia a fricciones insuficiente ($BEST < 5\\text{ bps}$). Operarla en vivo con dinero real conlleva alto riesgo de ruina por costos de bróker.')}
 
-*Generado por QuantLab Institutional Audit Engine - 2026*
+---
+
+## 2. Reglas Auditadas y Perfil de Fricción del Bróker
+- **Reglas Declaradas de la Estrategia:** 
+  > {rules_doc}
+- **Parámetros de Fricción Aplicados:**
+  - **Capital Inicial de Cuenta:** `${account_capital:,.2f}`
+  - **Comisión Fija por Trade:** `{broker_comm:.1f} bps`
+  - **Deslizamiento (Slippage Base):** `{broker_slip:.1f} bps`
+  - **Multiplicador de Cola Pesada (Tail Risk):** `{broker_tail:.1f}x` (aplicado al percentil 15 de peor desempeño)
+
+---
+
+## 3. Tabla Comparativa de Degradación (Original vs. Estresada)
+
+| Métrica Clave | Backtest Original | Backtest Estresado (Bróker Real) | Impacto / Degradación |
+| :--- | :---: | :---: | :--- |
+| **Profit Factor (PF)** | `{pf_orig:.2f}` | `{pf_stress:.2f}` | `{(pf_stress - pf_orig):+.2f}` |
+| **Esperanza Matemática (EV / Trade)** | `${ev_orig:,.2f}` | `${ev_stress:,.2f}` | `{(ev_stress - ev_orig):+.2f}` |
+| **Max Drawdown (Max DD)** | `0.00%` (Ideal) | `{max_dd_s:.2f}%` | `-` |
+| **Tolerancia a Deslizamiento (BEST)** | - | `{best_bps:.2f} bps` | Margen de seguridad contra slippage |
+| **Test del Mono (p-value, 1,000 sims)** | - | `{p_value:.5f}` | `{'Aceptado (Alpha Genuino)' if p_value < 0.05 else 'Rechazado (Azar)'}` |
+
+---
+
+## 4. Diagnóstico Forense: ¿Por qué falla o dónde está el riesgo?
+- **Análisis de Frecuencia y Sobre-operación:** Con `{n_trades}` trades analizados, la estrategia {'mantiene una frecuencia adecuada' if n_trades >= 50 else 'muestra una muestra reducida que incrementa la varianza muestral'}.
+- **Margen Bruto vs. Spread del Bróker:** {'El margen por operación supera holgadamente el costo combinado de comisión y deslizamiento.' if best_bps >= 15.0 else 'El margen bruto por operación es estrecho, lo que significa que el spread y las comisiones del bróker consumen una parte crítica de la ventaja matemática.'}
+- **Dependencia de Rachas (Tail Risk):** La simulación de colas pesadas (`{broker_tail}x` en el peor 15% de trades) revela cómo el sistema soporta eventos de alta volatilidad o deslizamiento extremo en aperturas de sesión y noticias macroeconómicas.
+
+---
+
+## 5. Hoja de Ruta de Mejora (3 Acciones Concretas)
+1. **Filtrado de Régimen de Mercado:** Incorporar un filtro de volatilidad o tendencia (ej. Exponente de Hurst $H > 0.55$ o SMA de 200 periodos) para evitar operar en mercados laterales o ruidosos donde las comisiones erosionan la ganancia.
+2. **Optimización de la Relación Riesgo:Beneficio (R:R):** Ampliar el objetivo de Take Profit o ajustar el Stop Loss dinámico para elevar la esperanza matemática por trade por encima de los costos de fricción de `{broker_comm + broker_slip:.1f} bps`.
+3. **Reducción de Frecuencia Operativa:** Eliminar las entradas marginales de menor convicción para disminuir la exposición acumulada a comisiones de bróker, priorizando calidad sobre cantidad de operaciones.
+
+---
+*Generado por QuantLab Institutional Forensic Engine - 2026*
 """
     return {
         "success": True,
@@ -978,13 +1061,31 @@ with tab2:
 
     if iniciar_analisis_csv:
         st.session_state["resultado_csv_externo"] = None
-        with st.spinner("Consolidando archivos con engine='c', liberando RAM y ejecutando auditoría forense..."):
+        with st.spinner("Consolidando archivos con lector universal (sep=None, engine='python'), liberando RAM y ejecutando auditoría forense..."):
             try:
                 if uploaded_files:
-                    dfs = [pd.read_csv(f, engine="c") for f in uploaded_files]
+                    dfs = []
+                    for f in uploaded_files:
+                        try:
+                            f.seek(0)
+                            df_temp = pd.read_csv(f, sep=None, engine="python")
+                            dfs.append(df_temp)
+                        except Exception:
+                            try:
+                                f.seek(0)
+                                df_temp = pd.read_csv(f, sep=",")
+                                dfs.append(df_temp)
+                            except Exception:
+                                try:
+                                    f.seek(0)
+                                    df_temp = pd.read_csv(f, sep=";")
+                                    dfs.append(df_temp)
+                                except Exception:
+                                    pass
                     if dfs:
                         df_concat = pd.concat(dfs, ignore_index=True)
                         gc.collect()
+                        df_concat.columns = [str(c).replace('<', '').replace('>', '').strip().lower() for c in df_concat.columns]
                         time_cols = [c for c in df_concat.columns if any(x in str(c).lower() for x in ["time", "date", "fecha", "timestamp", "datetime", "hora"])]
                         if time_cols:
                             t_col = time_cols[0]
@@ -1000,7 +1101,10 @@ with tab2:
                         st.session_state["resultado_csv_externo"] = res_audit
                         del df_concat
                         gc.collect()
-                        st.success("✅ Análisis forense completado con éxito.")
+                        if res_audit.get("success", True):
+                            st.success("✅ Análisis forense completado con éxito.")
+                        else:
+                            st.warning(res_audit.get("dictamen", "⚠️ Advertencia en auditoría."))
                 else:
                     st.warning("⚠️ Por favor, suba al menos un archivo CSV o cargue el ejemplo de demostración.")
             except Exception as e:
