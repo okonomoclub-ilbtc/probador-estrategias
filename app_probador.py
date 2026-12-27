@@ -217,8 +217,8 @@ if st.session_state["rol"] is None:
             if st.button("🔵 Iniciar Sesión con Google", type="primary", use_container_width=True):
                 try:
                     st.login("google")
-                except Exception:
-                    st.warning("ℹ️ El inicio de sesión con Google requiere configurar `[auth]` en Secrets de Streamlit Cloud. Usa la pestaña **Prueba Gratis 7 Días (Con Correo)** mientras tanto.")
+                except Exception as err:
+                    st.error(f"Detalle técnico OAuth: {err}")
         else:
             st.info("ℹ️ Usa la pestaña **Prueba Gratis 7 Días (Con Correo)** para ingresar de inmediato.")
 
