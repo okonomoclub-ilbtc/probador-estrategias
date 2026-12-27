@@ -769,6 +769,30 @@ with tab1:
 
     with st.expander("📘 Guía Rápida: Cómo Auditar tu Estrategia Paso a Paso", expanded=False):
         st.markdown(r"""
+        ### 🎛️ Cómo Rellenar la Barra Lateral Paso a Paso (Si es tu Primera Vez)
+
+        Si nunca has usado una herramienta de auditoría cuantitativa, sigue esta guía rápida para saber **qué tocar y qué dejar intacto**:
+
+        * **1. 🧪 Configuración de Auditoría (Mercado y Temporalidad):**
+          * **Clase de Activo y Símbolo:** Elige el mercado (*Criptomonedas, Índices, Acciones, Forex*) y el activo que operas (ej. `BTC-USD`, `EURUSD=X`, `QQQ`).
+          * **Temporalidad:** Usa **`1D` (Diario)** o **`1H` / `4H`** para análisis directo desde internet. *Nota importante:* Si operas en **5 minutos (`5m`) o 1 minuto (`1m`)**, los servidores gratuitos limitan el historial intradía; en ese caso, exporta tu archivo desde TradingView o MetaTrader 5 y súbelo en la segunda pestaña (**`📂 Auditar CSV Externo`**).
+          * **Historial y Mínimo de años:** Déjalos en sus valores por defecto (`5.50` y `5.00`) para asegurar que haya suficientes ciclos de mercado.
+
+        * **2. 📊 Deflated Sharpe Ratio (Qué dejar intacto):**
+          * **Nº de ensayos (`N`):** Si es la **primera vez** que pruebas esta idea, cámbialo a **`1`** (o déjalo en `5`). Solo súbelo a `20` o `50` si ya estuviste probando muchas variantes antes.
+          * **Tasa libre de riesgo anual (`0,0000`) y Factor de anualización:** **¡Déjalos intactos!** El sistema los ajusta automáticamente (`365` para Cripto y `252` para Bolsa/Forex).
+
+        * **3. 🧠 Estrategia a Auditar (Cómo Escribir tu Regla Manual):**
+          * En **Estrategia a auditar**, selecciona **`Regla Personalizada (No-Code / Lenguaje Natural)`** (o `Custom Rule`) para escribir tu propia estrategia en español sin saber programar.
+          * **¿Cómo dejar un parámetro desactivado o en `0`?** Si tu estrategia **no usa** Stop Loss fijo, Take Profit fijo o límite de tiempo, pon **`0`** en ese campo y el motor usará únicamente tu regla de salida en el gráfico.
+
+        * **4. 🏛️ Selector de Bróker, Capital y 💸 Costos:**
+          * **Bróker / Pasarela:** Elige el más parecido al tuyo para que el sistema descuente automáticamente las comisiones y el spread reales.
+          * **Capital y Riesgo por Operación:** Por defecto viene en `$100,000` y `1.00%` de riesgo por operación (estándar de cuentas de fondeo). Puedes ajustarlo a tu cuenta real.
+          * **💸 Costos de Transacción (override):** **Déjalo desmarcado** a menos que conozcas exactamente cuánto pagas en comisiones por lote y quieras escribirlo tú mismo.
+
+        ---
+
         ### 📘 Guía Rápida: Cómo Auditar tu Estrategia Paso a Paso
 
         1. **Cómo Elegir Activo y Clase de Activo:**
