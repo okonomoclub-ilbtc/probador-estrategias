@@ -788,6 +788,9 @@ with tab1:
            - Utiliza el **Diagnóstico de Rescate y Re-Testeo** para aplicar ajustes guiados anti-overfitting y re-evaluar con penalización de ensayos.
            - Si la estrategia supera los filtros (🟢 o 🟡), genera y descarga la **Ficha Técnica Operativa (.md)** y el **Código Pine Script v5 (.pine)** para TradingView.
 
+        0. **🔭 Paso Previo Recomendado — Radiografía Estadística del Activo (AED In-Sample):**
+           - Antes de optimizar reglas, revisa la **Radiografía Previa del Activo (70% In-Sample)**: mide la autocorrelación diaria, el retorno tras cierres extremos (**IBS**) y **RSI(2)** para saber si el mercado favorece **reversión a la media** o **continuación de tendencia**, manteniendo sellado el **30% Out-of-Sample** en la bóveda.
+
         5. **📂 Cómo Usar la Auditoría de CSV Externo y Leer la Métrica BEST:**
            - **Qué puedes esperar:** Sube 1 o varios CSVs (hasta 200 MB, tanto de operaciones cerradas de TradingView/MT5 como de velas OHLCV con reglas escritas) y pulsa el botón manual de inicio.
            - **Qué significa BEST (Break-Even Slippage Tolerance):** Los *basis points* (bps) máximos de deslizamiento y spread extra que soporta la estrategia antes de que su esperanza matemática caiga a cero (🟢 > 15 bps robusto, 🟡 5–15 bps sensible, 🔴 < 5 bps frágil).
@@ -819,6 +822,60 @@ with tab1:
                 col3.metric("Rango temporal", f"{ingestion.span_years:.2f} años")
                 col4.metric("≥ 5 años", "✅ VERIFICADO" if ingestion.is_min_span_valid else "⚠️ INSUFICIENTE")
                 st.caption(f"UTC: {ingestion.start_utc} → {ingestion.end_utc} | Costos: {ingestion.commission_bps:.1f} bps comm + {ingestion.slippage_bps:.1f} bps slip")
+
+            # --- LABORATORIO CIENTIFICO INTEGRADO (AED IN-SAMPLE · BOVEDA OOS · ANTI LOOK-AHEAD · MESETA) ---
+            boveda_info = particionar_boveda_oos(df, ratio_is=0.70)
+            aed_res = ejecutar_aed_insample(boveda_info["df_is"])
+            la_res = auditar_lookahead_recursivo(boveda_info["df_is"])
+            zr_res = evaluar_zonas_robustas(boveda_info["df_is"], friction_bps=_resolve_friction_bps(asset_class))
+
+            with st.expander("🔭 Radiografía Previa del Activo (AED In-Sample) & Bóveda OOS Sellada", expanded=True):
+                st.caption("Diagnóstico previo sobre el 70% inicial (In-Sample) para verificar si la lógica de tu estrategia encaja con la naturaleza del activo antes de abrir el 30% Out-of-Sample.")
+                b1, b2, b3, b4 = st.columns(4)
+                b1.metric("Tramo In-Sample (70%)", f"{boveda_info['barras_is']} barras", f"Hasta {boveda_info['fecha_corte']}")
+                b2.metric("Bóveda OOS (30%)", f"{boveda_info['barras_oos']} barras", "🔒 Sellada" if not st.session_state.get("boveda_oos_abierta") else "🔓 Abierta")
+                b3.metric("Chequeo Anti Look-Ahead", "OK (0 sesgos)" if la_res["aprobado"] else "ALERTA", f"{la_res['cortes']} cortes verificados")
+                b4.metric("Meseta de Robustez", f"{zr_res['pct_rentable']}% vecinos", "Sólida" if zr_res["es_meseta"] else "Sensible")
+
+                if aed_res.get("valido"):
+                    st.info(f"**Personalidad del Activo (In-Sample):** {aed_res['diagnostico']} (Autocorrelación retardo 1: `{aed_res['autocorr_1']}` · Días alcistas: `{aed_res['dias_alcistas_pct']}%`)")
+
+                sub_aed, sub_zr, sub_oos = st.tabs([
+                    "📊 Tablas AED (IBS y RSI2 en IS)",
+                    "🏔️ Rejilla de Zonas Robustas",
+                    "🔐 Bóveda Out-of-Sample (30% Ciego)"
+                ])
+
+                with sub_aed:
+                    if aed_res.get("valido"):
+                        ca1, ca2 = st.columns(2)
+                        with ca1:
+                            st.markdown("**Retorno Siguiente Vela por Quintil IBS (In-Sample)**")
+                            if not aed_res["tabla_ibs"].empty:
+                                st.dataframe(aed_res["tabla_ibs"], use_container_width=True)
+                        with ca2:
+                            st.markdown("**Retorno a 3 Velas por Tramo RSI(2) (In-Sample)**")
+                            st.dataframe(aed_res["tabla_rsi"], use_container_width=True)
+
+                with sub_zr:
+                    st.markdown(f"**Estabilidad Paramétrica:** {zr_res['veredicto']} (PF medio vecinos: `{zr_res['pf_medio']}`)")
+                    st.dataframe(zr_res["tabla"], use_container_width=True, height=200)
+
+                with sub_oos:
+                    if not st.session_state.get("boveda_oos_abierta", False):
+                        st.warning(f"🔒 Bóveda OOS sellada (SHA-256: `{boveda_info['hash_oos'][:16]}...`). Revisa primero los resultados In-Sample y la auditoría forense inferior antes de abrir los datos ciegos.")
+                        if st.button("🔓 Autorizar Apertura de Bóveda Out-of-Sample", key="btn_abrir_oos_tab1"):
+                            st.session_state["boveda_oos_abierta"] = True
+                            st.rerun()
+                    else:
+                        st.success("🔓 Bóveda Out-of-Sample abierta bajo autorización explícita del usuario.")
+                        oos_aed = ejecutar_aed_insample(boveda_info["df_oos"])
+                        if oos_aed.get("valido"):
+                            oa1, oa2, oa3 = st.columns(3)
+                            oa1.metric("Barras Ciegas OOS", f"{oos_aed['barras_is']}")
+                            oa2.metric("Autocorrelación OOS", f"{oos_aed['autocorr_1']}")
+                            oa3.metric("Volatilidad Anual OOS", f"{oos_aed['volatilidad_anual_pct']}%")
+
             if strategy_name == "Personalizada (Escribir regla)":
                 strategy_fn = custom_rule_strategy
             else:
@@ -1301,73 +1358,6 @@ with tab2:
         st.info("ℹ️ Sube uno o varios archivos CSV (o haz clic en **'🧪 Cargar CSV de Ejemplo (120 trades)'**) y pulsa **'🚀 Iniciar Análisis Forense de la Estrategia'** para ver la auditoría.")
 
 st.markdown("---")
-st.markdown("---")
-st.subheader("🔬 Protocolo Científico Pre-Producción (AED · Bóveda OOS · Anti Look-Ahead · Zonas Robustas)")
-with st.expander("🧪 Abrir Laboratorio Científico Paso a Paso (Antes de Operar en Real)", expanded=True):
-    st.caption("Protocolo de rigor cuantitativo: explora primero solo los datos In-Sample, verifica ausencia de Look-Ahead Bias, evalúa la estabilidad de parámetros y abre la bóveda Out-of-Sample únicamente bajo tu autorización.")
-    if "df_market" in locals() and df_market is not None and len(df_market) > 40:
-        boveda_info = particionar_boveda_oos(df_market, ratio_is=0.70)
-        c_b1, c_b2, c_b3 = st.columns(3)
-        c_b1.metric("Tramo In-Sample (70%)", f"{boveda_info['barras_is']} barras", f"Hasta {boveda_info['fecha_corte']}")
-        c_b2.metric("Bóveda Out-of-Sample (30%)", f"{boveda_info['barras_oos']} barras", "🔒 Sellada por defecto")
-        c_b3.metric("Huella SHA-256 Bóveda", f"{boveda_info['hash_oos'][:14]}...", "Integridad verificada")
-
-        tab_aed, tab_la, tab_zr, tab_oos = st.tabs([
-            "1️⃣ AED (Solo In-Sample)",
-            "2️⃣ Chequeo Anti Look-Ahead",
-            "3️⃣ Meseta de Robustez",
-            "4️⃣ Bóveda Out-of-Sample"
-        ])
-
-        with tab_aed:
-            aed_res = ejecutar_aed_insample(boveda_info["df_is"])
-            if aed_res.get("valido"):
-                st.info(aed_res["diagnostico"])
-                m1, m2, m3, m4 = st.columns(4)
-                m1.metric("Autocorrelación (Retardo 1)", f"{aed_res['autocorr_1']}")
-                m2.metric("Autocorrelación (Retardo 2)", f"{aed_res['autocorr_2']}")
-                m3.metric("Días Alcistas IS", f"{aed_res['dias_alcistas_pct']}%")
-                m4.metric("Volatilidad Anual IS", f"{aed_res['volatilidad_anual_pct']}%")
-                col_t1, col_t2 = st.columns(2)
-                with col_t1:
-                    st.markdown("**Retorno Siguiente Barra por Quintil IBS (In-Sample)**")
-                    if not aed_res["tabla_ibs"].empty:
-                        st.dataframe(aed_res["tabla_ibs"], use_container_width=True)
-                with col_t2:
-                    st.markdown("**Retorno a 3 Barras por Tramo RSI(2) (In-Sample)**")
-                    st.dataframe(aed_res["tabla_rsi"], use_container_width=True)
-            else:
-                st.warning(aed_res.get("mensaje"))
-
-        with tab_la:
-            la_res = auditar_lookahead_recursivo(boveda_info["df_is"])
-            if la_res["aprobado"]:
-                st.success(f"✅ {la_res['mensaje']}")
-            else:
-                st.error(f"🚨 {la_res['mensaje']}")
-
-        with tab_zr:
-            zr_res = evaluar_zonas_robustas(boveda_info["df_is"])
-            st.markdown(f"**Diagnóstico de Estabilidad:** {zr_res['veredicto']} (Profit Factor medio en rejilla: `{zr_res['pf_medio']}`)")
-            st.dataframe(zr_res["tabla"], use_container_width=True, height=220)
-
-        with tab_oos:
-            if not st.session_state.get("boveda_oos_abierta", False):
-                st.warning("🔒 La bóveda Out-of-Sample está sellada para evitar data snooping. Revisa primero las pestañas 1, 2 y 3.")
-                if st.button("🔓 Autorizar Apertura de Bóveda Out-of-Sample", type="primary"):
-                    st.session_state["boveda_oos_abierta"] = True
-                    st.rerun()
-            else:
-                st.success("🔓 Bóveda Out-of-Sample abierta bajo autorización explícita del usuario.")
-                oos_aed = ejecutar_aed_insample(boveda_info["df_oos"])
-                if oos_aed.get("valido"):
-                    o1, o2, o3 = st.columns(3)
-                    o1.metric("Barras Ciegas OOS", f"{oos_aed['barras_is']}")
-                    o2.metric("Autocorrelación OOS", f"{oos_aed['autocorr_1']}")
-                    o3.metric("Volatilidad Anual OOS", f"{oos_aed['volatilidad_anual_pct']}%")
-    else:
-        st.info("Carga o selecciona un activo en el panel superior para activar el Protocolo Científico Pre-Producción.")
-
 st.subheader("🌉 Puente de Validación con MetaTrader 5 (Seguro para Cloud)")
 with st.expander("🔌 Conexión Local y Exportación MQL5 (.mq5 y .set)", expanded=False):
     try:
