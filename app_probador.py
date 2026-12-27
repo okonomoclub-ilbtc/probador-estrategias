@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+import csv
 #!/usr/bin/env python3
 """
 app_probador.py - Interfaz No-Code Streamlit para Auditoría Cuantitativa Institucional
@@ -110,7 +112,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# --- SISTEMA DE ACCESO POR ROLES ---
+# --- SISTEMA DE ACCESO POR ROLES, GOOGLE OAUTH Y REGISTRO CON CORREO ---
 def get_secret_password(key: str, default: str) -> str:
     try:
         if key in st.secrets:
@@ -121,39 +123,137 @@ def get_secret_password(key: str, default: str) -> str:
         return str(os.environ[key])
     return default
 
+def _registrar_usuario_lead(nombre: str, email: str, metodo: str) -> None:
+    try:
+        data_dir = PROJECT_ROOT / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        csv_path = data_dir / "usuarios_registrados.csv"
+        existe = csv_path.exists()
+        ya_registrado = False
+        if existe:
+            contenido = csv_path.read_text(encoding="utf-8")
+            if email.lower() in contenido.lower():
+                ya_registrado = True
+        if not ya_registrado:
+            with open(csv_path, "a", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                if not existe:
+                    writer.writerow(["fecha_utc", "nombre", "email", "metodo_acceso", "estado_trial"])
+                writer.writerow([datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), nombre.strip(), email.strip().lower(), metodo, "Trial 7 Dias"])
+    except Exception:
+        pass
+
 ADMIN_PWD = get_secret_password("ADMIN_PASSWORD", "ADMIN2026")
 CLIENT_PWD = get_secret_password("CLIENT_PASSWORD", "QUANT2026")
 TRIAL_PWD = get_secret_password("TRIAL_PASSWORD", "BETA7DIAS")
 
 if "rol" not in st.session_state:
     st.session_state["rol"] = None
+if "user_email" not in st.session_state:
+    st.session_state["user_email"] = ""
+if "user_name" not in st.session_state:
+    st.session_state["user_name"] = ""
+if "cookies_aceptadas" not in st.session_state:
+    st.session_state["cookies_aceptadas"] = False
+
+# Verificar si el usuario inicio sesion via Google OAuth nativo (st.login)
+try:
+    if hasattr(st, "user") and getattr(st.user, "is_logged_in", False):
+        g_email = getattr(st.user, "email", "")
+        g_name = getattr(st.user, "name", "Trader Google")
+        if g_email and st.session_state["rol"] is None:
+            st.session_state["rol"] = "trial"
+            st.session_state["user_email"] = g_email
+            st.session_state["user_name"] = g_name
+            _registrar_usuario_lead(g_name, g_email, "Google OAuth")
+except Exception:
+    pass
 
 if st.session_state["rol"] is None:
-    st.title("🔐 QuantLab Institutional - Acceso Restringido")
-    st.markdown("Por favor, introduzca la contraseña de acceso (Administrador, Cliente o Trial) para ingresar al laboratorio de auditoría cuantitativa.")
-    
-    with st.form("login_form"):
-        pwd_input = st.text_input("Contraseña de Acceso", type="password")
-        submit_login = st.form_submit_button("Ingresar", type="primary")
-        
-        if submit_login:
-            if pwd_input == ADMIN_PWD:
-                st.session_state["rol"] = "admin"
-                st.success("Acceso concedido como Administrador.")
-                st.rerun()
-            elif pwd_input == CLIENT_PWD:
-                st.session_state["rol"] = "cliente"
-                st.success("Acceso concedido como Cliente.")
-                st.rerun()
-            elif pwd_input == TRIAL_PWD:
-                st.session_state["rol"] = "trial"
-                st.success("Acceso concedido con Pase de Prueba Beta (7 días).")
-                st.rerun()
-            else:
-                st.error("❌ Contraseña incorrecta. Verifique sus credenciales.")
+    st.title("🛡️ Edge-Validator | Laboratorio Cuantitativo")
+    st.markdown("Valida tus estrategias contra datos reales y comisiones antes de arriesgar un solo dólar en tu cuenta real.")
+
+    # Aviso de Cookies Tecnicas
+    if not st.session_state["cookies_aceptadas"]:
+        c_ck1, c_ck2 = st.columns([4, 1])
+        c_ck1.info("🍪 **Aviso de Cookies y Privacidad:** Utilizamos cookies técnicas estrictamente necesarias para mantener tu sesión activa y gestionar tu pase de prueba gratuita de 7 días.")
+        if c_ck2.button("Aceptar Cookies", use_container_width=True):
+            st.session_state["cookies_aceptadas"] = True
+            st.rerun()
+
+    tab_reg, tab_google, tab_key = st.tabs([
+        "✉️ Prueba Gratis 7 Días (Con Correo)",
+        "🔵 Continuar con Google",
+        "🔑 Acceso con Clave Directa"
+    ])
+
+    with tab_reg:
+        st.markdown("#### Crea tu acceso gratuito por 7 días")
+        with st.form("register_email_form"):
+            reg_name = st.text_input("Tu Nombre o Alias de Trader", placeholder="Ej. Carlos M.")
+            reg_email = st.text_input("Tu Correo Electrónico (para activar tu pase y soporte)", placeholder="tu.correo@ejemplo.com")
+            acepta_legal = st.checkbox("Acepto los Términos de Uso, la Política de Privacidad y el Descargo de Riesgo del software.", value=True)
+            submit_reg = st.form_submit_button("Activar Prueba Gratuita de 7 Días", type="primary", use_container_width=True)
+
+            if submit_reg:
+                if not reg_email or "@" not in reg_email or "." not in reg_email:
+                    st.error("❌ Por favor, ingresa un correo electrónico válido.")
+                elif not acepta_legal:
+                    st.error("❌ Debes aceptar los Términos de Uso y la Política de Privacidad para continuar.")
+                else:
+                    nombre_final = reg_name.strip() or reg_email.split("@")[0]
+                    st.session_state["rol"] = "trial"
+                    st.session_state["user_email"] = reg_email.strip().lower()
+                    st.session_state["user_name"] = nombre_final
+                    st.session_state["cookies_aceptadas"] = True
+                    _registrar_usuario_lead(nombre_final, reg_email, "Registro Correo")
+                    st.success(f"✅ ¡Bienvenido, {nombre_final}! Pase de prueba de 7 días activado.")
+                    st.rerun()
+
+    with tab_google:
+        st.markdown("#### Acceso rápido con tu cuenta de Google")
+        st.caption("Al continuar con Google, autorizas el uso de tu nombre y correo electrónico exclusivamente para gestionar tu acceso y seguimiento técnico.")
+        if hasattr(st, "login"):
+            if st.button("🔵 Iniciar Sesión con Google", type="primary", use_container_width=True):
+                try:
+                    st.login("google")
+                except Exception:
+                    st.warning("ℹ️ El inicio de sesión con Google requiere configurar `[auth]` en Secrets de Streamlit Cloud. Usa la pestaña **Prueba Gratis 7 Días (Con Correo)** mientras tanto.")
+        else:
+            st.info("ℹ️ Usa la pestaña **Prueba Gratis 7 Días (Con Correo)** para ingresar de inmediato.")
+
+    with tab_key:
+        st.markdown("#### Ingreso con Clave de Administrador, Cliente o Pase Beta")
+        with st.form("login_form"):
+            pwd_input = st.text_input("Contraseña de Acceso", type="password")
+            submit_login = st.form_submit_button("Ingresar", type="primary", use_container_width=True)
+
+            if submit_login:
+                if pwd_input == ADMIN_PWD:
+                    st.session_state["rol"] = "admin"
+                    st.session_state["user_name"] = "Administrador"
+                    st.rerun()
+                elif pwd_input == CLIENT_PWD:
+                    st.session_state["rol"] = "cliente"
+                    st.session_state["user_name"] = "Cliente Pro"
+                    st.rerun()
+                elif pwd_input == TRIAL_PWD:
+                    st.session_state["rol"] = "trial"
+                    st.session_state["user_name"] = "Invitado Beta"
+                    st.rerun()
+                else:
+                    st.error("❌ Contraseña incorrecta. Verifique sus credenciales.")
+
+    st.markdown("---")
+    with st.expander("⚖️ Términos de Uso, Política de Privacidad, Cookies y Descargo de Riesgo", expanded=False):
+        st.markdown("""
+        - **Naturaleza del Software:** Edge-Validator es una herramienta tecnológica de simulación histórica y análisis estadístico. **No constituye asesoría financiera, recomendación de inversión ni gestión de capital.**
+        - **Descargo de Riesgo:** Operar en mercados financieros (Forex, Criptomonedas, Índices, Futuros y Acciones) conlleva un alto nivel de riesgo. Los resultados obtenidos en simulaciones históricas o fuera de muestra no garantizan rendimientos futuros.
+        - **Privacidad y Cookies:** Solo recopilamos tu nombre y correo electrónico para gestionar tu licencia o período de prueba de 7 días y enviarte soporte técnico relacionado con la herramienta. No vendemos ni cedemos tus datos a terceros. Puedes solicitar la eliminación de tu correo en cualquier momento.
+        """)
     st.stop()
 
-# Ocultar barra técnica si es cliente o trial
+# Ocultar barra tecnica si es cliente o trial
 if st.session_state["rol"] in ("cliente", "trial"):
     st.markdown(
         """
@@ -166,14 +266,37 @@ if st.session_state["rol"] in ("cliente", "trial"):
         unsafe_allow_html=True
     )
 
-# Mostrar rol activo y botón de cerrar sesión en el sidebar
+# Mostrar rol activo, correo y boton de cerrar sesion en el sidebar
 st.sidebar.markdown("---")
-st.sidebar.caption(f"👤 Rol activo: **{st.session_state['rol'].upper()}**")
+st.sidebar.caption(f"👤 Usuario: **{st.session_state.get('user_name') or st.session_state['rol'].upper()}**")
+if st.session_state.get("user_email"):
+    st.sidebar.caption(f"✉️ `{st.session_state['user_email']}`")
 if st.session_state["rol"] == "trial":
-    st.sidebar.caption("🎟️ Pase de Prueba Beta (7 días)")
+    st.sidebar.caption("🎟️ Pase de Prueba Gratuita (7 días)")
+
+# Panel exclusivo de Administrador para descargar los correos registrados
+if st.session_state["rol"] == "admin":
+    csv_leads = PROJECT_ROOT / "data" / "usuarios_registrados.csv"
+    if csv_leads.exists():
+        st.sidebar.download_button(
+            "📥 Descargar Correos Registrados (.csv)",
+            csv_leads.read_text(encoding="utf-8"),
+            file_name="usuarios_edge_validator.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+
 if st.sidebar.button("🚪 Cerrar Sesión", use_container_width=True):
     st.session_state["rol"] = None
+    st.session_state["user_email"] = ""
+    st.session_state["user_name"] = ""
+    try:
+        if hasattr(st, "logout") and hasattr(st, "user") and getattr(st.user, "is_logged_in", False):
+            st.logout()
+    except Exception:
+        pass
     st.rerun()
+
 st.sidebar.markdown("---")
 st.sidebar.title("🧪 Configuración de Auditoría")
 
