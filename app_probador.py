@@ -47,6 +47,13 @@ from strategies import (
 from torture_engine import run_institutional_audit
 from phase1_backtest_robustness import deflated_sharpe_ratio
 from phase4_deployment_generator import generate_phase4_deployment_package
+from scientific_protocol import (
+    particionar_boveda_oos,
+    ejecutar_aed_insample,
+    auditar_lookahead_recursivo,
+    evaluar_zonas_robustas,
+    generar_paquete_mql5_real,
+)
 
 def generate_forensic_report_md(audit_data: dict, dsr_data: dict, monkey_data: dict, hurst_data: dict, strategy_name: str, symbol: str, broker_name: str, best_val: float = None) -> str:
     verdict = dsr_data.get("verdict", "DESCARTADA")
@@ -1171,6 +1178,73 @@ with tab2:
         st.info("ℹ️ Sube uno o varios archivos CSV (o haz clic en **'🧪 Cargar CSV de Ejemplo (120 trades)'**) y pulsa **'🚀 Iniciar Análisis Forense de la Estrategia'** para ver la auditoría.")
 
 st.markdown("---")
+st.markdown("---")
+st.subheader("🔬 Protocolo Científico Pre-Producción (AED · Bóveda OOS · Anti Look-Ahead · Zonas Robustas)")
+with st.expander("🧪 Abrir Laboratorio Científico Paso a Paso (Antes de Operar en Real)", expanded=True):
+    st.caption("Protocolo de rigor cuantitativo: explora primero solo los datos In-Sample, verifica ausencia de Look-Ahead Bias, evalúa la estabilidad de parámetros y abre la bóveda Out-of-Sample únicamente bajo tu autorización.")
+    if "df_market" in locals() and df_market is not None and len(df_market) > 40:
+        boveda_info = particionar_boveda_oos(df_market, ratio_is=0.70)
+        c_b1, c_b2, c_b3 = st.columns(3)
+        c_b1.metric("Tramo In-Sample (70%)", f"{boveda_info['barras_is']} barras", f"Hasta {boveda_info['fecha_corte']}")
+        c_b2.metric("Bóveda Out-of-Sample (30%)", f"{boveda_info['barras_oos']} barras", "🔒 Sellada por defecto")
+        c_b3.metric("Huella SHA-256 Bóveda", f"{boveda_info['hash_oos'][:14]}...", "Integridad verificada")
+
+        tab_aed, tab_la, tab_zr, tab_oos = st.tabs([
+            "1️⃣ AED (Solo In-Sample)",
+            "2️⃣ Chequeo Anti Look-Ahead",
+            "3️⃣ Meseta de Robustez",
+            "4️⃣ Bóveda Out-of-Sample"
+        ])
+
+        with tab_aed:
+            aed_res = ejecutar_aed_insample(boveda_info["df_is"])
+            if aed_res.get("valido"):
+                st.info(aed_res["diagnostico"])
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("Autocorrelación (Retardo 1)", f"{aed_res['autocorr_1']}")
+                m2.metric("Autocorrelación (Retardo 2)", f"{aed_res['autocorr_2']}")
+                m3.metric("Días Alcistas IS", f"{aed_res['dias_alcistas_pct']}%")
+                m4.metric("Volatilidad Anual IS", f"{aed_res['volatilidad_anual_pct']}%")
+                col_t1, col_t2 = st.columns(2)
+                with col_t1:
+                    st.markdown("**Retorno Siguiente Barra por Quintil IBS (In-Sample)**")
+                    if not aed_res["tabla_ibs"].empty:
+                        st.dataframe(aed_res["tabla_ibs"], use_container_width=True)
+                with col_t2:
+                    st.markdown("**Retorno a 3 Barras por Tramo RSI(2) (In-Sample)**")
+                    st.dataframe(aed_res["tabla_rsi"], use_container_width=True)
+            else:
+                st.warning(aed_res.get("mensaje"))
+
+        with tab_la:
+            la_res = auditar_lookahead_recursivo(boveda_info["df_is"])
+            if la_res["aprobado"]:
+                st.success(f"✅ {la_res['mensaje']}")
+            else:
+                st.error(f"🚨 {la_res['mensaje']}")
+
+        with tab_zr:
+            zr_res = evaluar_zonas_robustas(boveda_info["df_is"])
+            st.markdown(f"**Diagnóstico de Estabilidad:** {zr_res['veredicto']} (Profit Factor medio en rejilla: `{zr_res['pf_medio']}`)")
+            st.dataframe(zr_res["tabla"], use_container_width=True, height=220)
+
+        with tab_oos:
+            if not st.session_state.get("boveda_oos_abierta", False):
+                st.warning("🔒 La bóveda Out-of-Sample está sellada para evitar data snooping. Revisa primero las pestañas 1, 2 y 3.")
+                if st.button("🔓 Autorizar Apertura de Bóveda Out-of-Sample", type="primary"):
+                    st.session_state["boveda_oos_abierta"] = True
+                    st.rerun()
+            else:
+                st.success("🔓 Bóveda Out-of-Sample abierta bajo autorización explícita del usuario.")
+                oos_aed = ejecutar_aed_insample(boveda_info["df_oos"])
+                if oos_aed.get("valido"):
+                    o1, o2, o3 = st.columns(3)
+                    o1.metric("Barras Ciegas OOS", f"{oos_aed['barras_is']}")
+                    o2.metric("Autocorrelación OOS", f"{oos_aed['autocorr_1']}")
+                    o3.metric("Volatilidad Anual OOS", f"{oos_aed['volatilidad_anual_pct']}%")
+    else:
+        st.info("Carga o selecciona un activo en el panel superior para activar el Protocolo Científico Pre-Producción.")
+
 st.subheader("🌉 Puente de Validación con MetaTrader 5 (Seguro para Cloud)")
 with st.expander("🔌 Conexión Local y Exportación MQL5 (.mq5 y .set)", expanded=False):
     try:
@@ -1180,8 +1254,9 @@ with st.expander("🔌 Conexión Local y Exportación MQL5 (.mq5 y .set)", expan
     except Exception: st.info("ℹ️ Entorno cloud seguro (MT5 no disponible).")
 
     c1, c2 = st.columns(2)
-    c1.download_button("⬇️ Descargar EA MQL5 (.mq5)", f"// EA for {symbol}\n", file_name="EA.mq5", mime="text/plain", use_container_width=True)
-    c2.download_button("⬇️ Descargar Parámetros (.set)", f"InpRisk=1.0\n", file_name="Params.set", mime="text/plain", use_container_width=True)
+    mq5_str, set_bytes = generar_paquete_mql5_real(symbol if "symbol" in locals() else "EURUSD", strategy_name if "strategy_name" in locals() else "EdgeValidatorStrategy")
+    c1.download_button("⬇️ Descargar EA MQL5 Compilable (.mq5)", mq5_str, file_name=f"EdgeValidator_{symbol if 'symbol' in locals() else 'EA'}.mq5", mime="text/plain", use_container_width=True)
+    c2.download_button("⬇️ Descargar Parámetros MT5 (.set UTF-16)", set_bytes, file_name=f"EdgeValidator_{symbol if 'symbol' in locals() else 'EA'}.set", mime="application/octet-stream", use_container_width=True)
 
 st.markdown("---")
 with st.expander("📝 Encuesta Beta: Ayúdanos a Mejorar Edge-Validator", expanded=False):
