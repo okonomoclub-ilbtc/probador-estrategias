@@ -1,18 +1,17 @@
 ﻿"""
 scientific_protocol.py - Protocolo Cientifico Pre-Produccion para Edge-Validator
 Incluye:
-1. AED (Analisis Exploratorio In-Sample)
-2. Boveda Out-of-Sample Sellada (SHA-256)
-3. Chequeo Recursivo Anti Look-Ahead
-4. Meseta de Robustez Parametrica (Zonas Robustas)
-5. Generador Real de Expert Advisor MQL5 (.mq5 y .set)
+1. Particion Configurable de Boveda OOS Sellada (IS >= 3 anos, OOS >= 2 anos, SHA-256)
+2. AED Neutral (Fisica del Precio: Hurst, Autocorrelacion multi-horizonte, Volatilidad y Asimetria)
+3. Catalogo Acotado de Familias Plausibles (Sin mineria ciega)
+4. Chequeo Recursivo Anti Look-Ahead
+5. Meseta de Robustez Parametrica y Generador MQL5 (.mq5 y .set)
 """
 from __future__ import annotations
 import hashlib
 from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
-
 
 def _normalizar_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
     cols = {c.lower().strip(): c for c in df.columns}
@@ -31,13 +30,34 @@ def _normalizar_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
         out["low"] = out["close"]
     return out
 
+def _calcular_hurst_rs(serie_c: pd.Series) -> float:
+    ts = np.log(serie_c.dropna().values)
+    if len(ts) < 100:
+        return 0.50
+    lags = range(2, min(40, len(ts) // 4))
+    tau = [np.std(np.subtract(ts[lag:], ts[:-lag])) for lag in lags]
+    valid = [(l, t) for l, t in zip(lags, tau) if t > 0]
+    if len(valid) < 5:
+        return 0.50
+    poly = np.polyfit(np.log([v[0] for v in valid]), np.log([v[1] for v in valid]), 1)
+    return float(np.clip(poly[0], 0.10, 0.90))
 
-def particionar_boveda_oos(df: pd.DataFrame, ratio_is: float = 0.70) -> dict:
+def particionar_boveda_oos(df: pd.DataFrame, ratio_is: float = 0.70, oos_years: float | None = None) -> dict:
     clean = _normalizar_ohlcv(df)
     n = len(clean)
-    corte = max(int(n * ratio_is), min(50, n))
-    df_is = clean.iloc[:corte].copy()
-    df_oos = clean.iloc[corte:].copy()
+    if oos_years is not None and isinstance(clean.index, pd.DatetimeIndex) and len(clean) > 60:
+        fecha_limite = clean.index[-1] - pd.Timedelta(days=int(oos_years * 365.25))
+        df_is = clean[clean.index <= fecha_limite].copy()
+        df_oos = clean[clean.index > fecha_limite].copy()
+        if len(df_is) < 60 or len(df_oos) < 30:
+            corte = max(int(n * ratio_is), min(50, n))
+            df_is = clean.iloc[:corte].copy()
+            df_oos = clean.iloc[corte:].copy()
+    else:
+        corte = max(int(n * ratio_is), min(50, n))
+        df_is = clean.iloc[:corte].copy()
+        df_oos = clean.iloc[corte:].copy()
+
     oos_bytes = df_oos.to_csv().encode("utf-8") if len(df_oos) else b"EMPTY_OOS"
     hash_oos = hashlib.sha256(oos_bytes).hexdigest()
     return {
@@ -49,69 +69,94 @@ def particionar_boveda_oos(df: pd.DataFrame, ratio_is: float = 0.70) -> dict:
         "hash_oos": hash_oos,
     }
 
-
 def ejecutar_aed_insample(df_is: pd.DataFrame) -> dict:
+    """AED 100% neutral basado en la fisica del precio (sin imponer indicadores previos)."""
     clean = _normalizar_ohlcv(df_is)
     c = clean["close"]
     r = c.pct_change().dropna()
-    if len(r) < 30:
-        return {"valido": False, "mensaje": "Se requieren al menos 30 barras In-Sample para el AED."}
+    if len(r) < 40:
+        return {"valido": False, "mensaje": "Se requieren al menos 40 barras In-Sample para el AED."}
 
-    autocorr_1 = float(r.autocorr(1)) if not np.isnan(r.autocorr(1)) else 0.0
-    autocorr_2 = float(r.autocorr(2)) if not np.isnan(r.autocorr(2)) else 0.0
+    ac_1 = float(r.autocorr(1)) if not np.isnan(r.autocorr(1)) else 0.0
+    ac_5 = float(r.autocorr(5)) if not np.isnan(r.autocorr(5)) else 0.0
+    ac_20 = float(r.autocorr(20)) if not np.isnan(r.autocorr(20)) else 0.0
+    hurst = _calcular_hurst_rs(c)
+    skew = float(r.skew()) if not np.isnan(r.skew()) else 0.0
+    vol_anual = float(r.std() * np.sqrt(252) * 100.0)
 
-    # IBS = (Close - Low) / (High - Low)
-    rango = (clean["high"] - clean["low"]).replace(0, np.nan)
-    ibs = ((clean["close"] - clean["low"]) / rango).fillna(0.5)
-    sig_ret = c.pct_change().shift(-1) * 100.0
-
-    df_ibs = pd.DataFrame({"ibs": ibs, "sig": sig_ret}).dropna()
-    try:
-        df_ibs["quintil"] = pd.qcut(df_ibs["ibs"], 5, labels=["Q1 (Muy Bajo)", "Q2", "Q3", "Q4", "Q5 (Muy Alto)"], duplicates="drop")
-        tabla_ibs = df_ibs.groupby("quintil", observed=True)["sig"].agg(
-            retorno_siguiente_pct="mean",
-            muestras="count",
-            acierto_pct=lambda s: (s > 0).mean() * 100.0
-        ).round(3)
-    except Exception:
-        tabla_ibs = pd.DataFrame()
-
-    # RSI(2) Cutler
-    delta = c.diff()
-    gain = delta.clip(lower=0).rolling(2).mean()
-    loss = (-delta.clip(upper=0)).rolling(2).mean()
-    rs = gain / loss.replace(0, np.nan)
-    rsi2 = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
-    fwd3 = (c.shift(-3) / c - 1.0) * 100.0
-    df_rsi = pd.DataFrame({"rsi2": rsi2, "fwd3": fwd3}).dropna()
-    df_rsi["tramo"] = pd.cut(df_rsi["rsi2"], [0, 10, 30, 70, 90, 100.01], right=False)
-    tabla_rsi = df_rsi.groupby("tramo", observed=True)["fwd3"].agg(
-        retorno_3_barras_pct="mean",
-        muestras="count"
-    ).round(3)
-
-    if autocorr_1 < -0.05:
-        diagnostico = "🔄 Tendencia a REVERSIÓN a corto plazo (autocorrelación negativa). Favorece compras tras caídas extremas (IBS / RSI bajo)."
-    elif autocorr_1 > 0.05:
-        diagnostico = "📈 Tendencia a CONTINUACIÓN / MOMENTUM (autocorrelación positiva). Favorece rupturas y seguimiento de tendencia."
+    # Diagnostico neutral de fisica del mercado + Catalogo Acotado de Hipotesis Plausibles
+    if hurst > 0.54 or ac_5 > 0.04 or ac_20 > 0.04:
+        regimen_txt = "PERSISTENCIA / TENDENCIA (El activo tiende a sostener impulsos direccionales)"
+        diagnostico = (
+            "📈 **Dinámica de Continuación / Momentum:** La serie muestra persistencia estructural "
+            f"(Hurst = `{hurst:.3f}`, autocorr 5d = `{ac_5:.3f}`). Las estrategias de reversión contra tendencia "
+            "suelen sufrir en este activo."
+        )
+        hipotesis_plausibles = [
+            "**Hipótesis A (Ruptura de Rango con Filtro Macro):** Entrar únicamente a favor de la tendencia de fondo (ej. precio > media de 50/100 barras) cuando rompe máximos de N sesiones, usando salida dinámica por pérdida de soporte.",
+            "**Hipótesis B (Momentum Ajustado por Volatilidad):** Exigir expansión de rango (ATR) sobre el promedio antes de entrar en ruptura, evitando mercados laterales de bajo volumen.",
+        ]
+    elif hurst < 0.46 or ac_1 < -0.05:
+        regimen_txt = "ANTIPERSISTENCIA / REVERSIÓN (El activo tiende a corregir excesos de corto plazo)"
+        diagnostico = (
+            "🔄 **Dinámica de Reversión a la Media:** La serie muestra corrección tras movimientos extremos "
+            f"(Hurst = `{hurst:.3f}`, autocorr 1d = `{ac_1:.3f}`). Las rupturas tardías suelen quedar atrapadas en falsos quiebres."
+        )
+        hipotesis_plausibles = [
+            "**Hipótesis A (Retroceso Dentro de Tendencia Mayor):** Exigir estructura alcista de fondo (ej. precio > SMA 100/200) y comprar únicamente tras retrocesos agudos de corto plazo, saliendo al recuperar la media rápida.",
+            "**Hipótesis B (Desviación Estadística Acotada):** Operar retornos hacia el equilibrio cuando el precio se aleja más de 1.5–2 desviaciones de su media rodante, siempre con límite de pérdida máximo.",
+        ]
     else:
-        diagnostico = "⚖️ Comportamiento cercano al ruido diario sin sesgo direccional fuerte; exige filtros estrictos de régimen."
+        regimen_txt = "EQUILIBRIO / RUIDO ESTOCÁSTICO (Sin sesgo direccional incondicional)"
+        diagnostico = (
+            "⚖️ **Dinámica de Ruido / Régimen Mixto:** El activo alterna fases de rango y tendencia sin sesgo fijo "
+            f"(Hurst = `{hurst:.3f}`). Exige filtros estrictos de régimen antes de activar entradas."
+        )
+        hipotesis_plausibles = [
+            "**Hipótesis A (Filtro de Régimen Dual):** Combinar un filtro lento de estructura (ej. tendencia macro) con entradas solo en compresión de volatilidad.",
+            "**Hipótesis B (Evaluar Cambio de Temporalidad o Activo):** Si tras 3 intentos en In-Sample no aparece ventaja clara tras costos, este activo no ofrece ineficiencia explotable en este marco temporal.",
+        ]
+
+    # Tablas exploratorias neutrales de retorno por horizonte (1d, 3d, 5d)
+    tabla_horizontes = pd.DataFrame({
+        "Horizonte": ["1 Barra", "3 Barras", "5 Barras", "10 Barras"],
+        "Retorno Medio (%)": [
+            round(float(c.pct_change(1).mean() * 100), 3),
+            round(float(c.pct_change(3).mean() * 100), 3),
+            round(float(c.pct_change(5).mean() * 100), 3),
+            round(float(c.pct_change(10).mean() * 100), 3),
+        ],
+        "Prob. Alcista (%)": [
+            round(float((c.pct_change(1) > 0).mean() * 100), 1),
+            round(float((c.pct_change(3) > 0).mean() * 100), 1),
+            round(float((c.pct_change(5) > 0).mean() * 100), 1),
+            round(float((c.pct_change(10) > 0).mean() * 100), 1),
+        ],
+        "Autocorrelación": [
+            round(ac_1, 4),
+            round(float(r.autocorr(3)) if not np.isnan(r.autocorr(3)) else 0.0, 4),
+            round(ac_5, 4),
+            round(float(r.autocorr(10)) if not np.isnan(r.autocorr(10)) else 0.0, 4),
+        ]
+    })
 
     return {
         "valido": True,
         "barras_is": len(clean),
-        "autocorr_1": round(autocorr_1, 4),
-        "autocorr_2": round(autocorr_2, 4),
+        "hurst_is": round(hurst, 3),
+        "autocorr_1": round(ac_1, 4),
+        "autocorr_5": round(ac_5, 4),
+        "autocorr_20": round(ac_20, 4),
+        "asimetria": round(skew, 3),
         "dias_alcistas_pct": round(float((r > 0).mean() * 100.0), 1),
-        "volatilidad_anual_pct": round(float(r.std() * np.sqrt(252) * 100.0), 2),
+        "volatilidad_anual_pct": round(vol_anual, 2),
+        "regimen_txt": regimen_txt,
         "diagnostico": diagnostico,
-        "tabla_ibs": tabla_ibs,
-        "tabla_rsi": tabla_rsi,
+        "hipotesis_plausibles": hipotesis_plausibles,
+        "tabla_horizontes": tabla_horizontes,
     }
 
-
 def auditar_lookahead_recursivo(df_is: pd.DataFrame, fast_w: int = 20, slow_w: int = 50) -> dict:
-    """Verifica en 25 cortes aleatorios que las senales causales no cambien al anadir barras futuras."""
     clean = _normalizar_ohlcv(df_is)
     n = len(clean)
     min_b = max(slow_w + 5, 30)
@@ -142,9 +187,7 @@ def auditar_lookahead_recursivo(df_is: pd.DataFrame, fast_w: int = 20, slow_w: i
         "mensaje": f"Cero Look-Ahead Bias confirmado tras truncar y re-evaluar {len(cortes)} ventanas historicas."
     }
 
-
 def evaluar_zonas_robustas(df_is: pd.DataFrame, friction_bps: float = 5.0) -> dict:
-    """Evalua una rejilla de 16 combinaciones vecinas (medias y umbrales) para detectar mesetas vs picos aislados."""
     clean = _normalizar_ohlcv(df_is)
     c = clean["close"]
     ret_activo = c.pct_change().fillna(0.0)
@@ -177,7 +220,6 @@ def evaluar_zonas_robustas(df_is: pd.DataFrame, friction_bps: float = 5.0) -> di
         "veredicto": f"🟢 MESETA ROBUSTA ({pct_rentable:.1f}% de vecinos rentables)" if es_meseta else f"🟡 PICO SENSIBLE ({pct_rentable:.1f}% de vecinos rentables — riesgo de sobreajuste)",
         "tabla": df_grid
     }
-
 
 def generar_paquete_mql5_real(symbol: str, strategy_name: str, sl_pct: float = 2.0, tp_pct: float = 4.0, magic: int = 202688) -> tuple[str, bytes]:
     clean_sym = "".join(ch for ch in str(symbol) if ch.isalnum() or ch in ("_", ".")) or "EURUSD"

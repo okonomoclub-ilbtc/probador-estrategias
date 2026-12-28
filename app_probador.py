@@ -387,9 +387,932 @@ elif asset_class_selection == "Materias Primas (Commodities)":
 else:
     asset_class = "Equities"
 
-years = st.sidebar.slider("Historial (años)", 3.0, 10.0, 5.5, 0.5)
-min_years = st.sidebar.slider("Mínimo años requeridos", 3.0, 7.0, 5.0, 0.5)
-strict_min = st.sidebar.checkbox("Exigir mínimo estricto", value=True)
+is_years_cfg = st.sidebar.slider("Tramo In-Sample (mín. 3 años)", 3.0, 8.0, 3.5, 0.5)
+oos_years_cfg = st.sidebar.slider("Bóveda Out-of-Sample Sellada (mín. 2 años)", 2.0, 5.0, 2.0, 0.5)
+years = round(is_years_cfg + oos_years_cfg, 1)
+min_years = st.sidebar.slider("Mínimo años totales requeridos", 5.0, 8.0, 5.0, 0.5)
+strict_min = st.sidebar.checkbox("Exigir mínimo estricto (IS >= 3a + OOS >= 2a)", value=True)
+
+st.sidebar.markdown("---")
+st.sidebar.subheader("📊 Deflated Sharpe Ratio")
+n_trials = st.sidebar.number_input("Nº de ensayos / backtests (N)", min_value=1, max_value=500, value=20, step=1,
+    help="Número de configuraciones probadas durante la búsqueda del mejor parámetro. Penaliza el Sharpe observado.")
+risk_free = st.sidebar.number_input("Tasa libre de riesgo anual", min_value=0.0, max_value=0.2, value=0.0, step=0.005, format="%.4f")
+annualization_default = 365.0 if asset_class_selection == "Criptomonedas" else 252.0
+annualization = st.sidebar.number_input("Factor de anualización", min_value=50.0, max_value=10000.0, value=annualization_default, step=1.0,
+    help="365 para Criptomonedas 24/7, 252 para el resto.")
+st.sidebar.markdown("---")
+strategy_name = st.sidebar.selectbox(
+    "Estrategia a auditar",
+    [
+        "Macro Trend Momentum",
+        "Cointegrated Pair Spread",
+        "Curve-Fitted Trap",
+        "Random Walk Control",
+        "Mean Reversion RSI(2) - Larry Connors (Long Only)",
+        "Personalizada (Escribir regla)",
+    ],
+    index=0,
+    key="strategy_selectbox_main",
+)
+
+custom_strategy_name = "Estrategia sin nombre"
+custom_rule_text = ""
+
+strategy_kwargs = {}
+with st.sidebar.container():
+    if strategy_name == "Macro Trend Momentum":
+        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia", value="Macro Trend Momentum", key="macro_name_input")
+        st.sidebar.markdown("**Parámetros Macro Trend**")
+        strategy_kwargs["threshold"] = st.sidebar.number_input("Threshold Impulso 3D (ATR)", 0.1, 5.0, 1.0, 0.1, key="macro_threshold")
+        strategy_kwargs["sma_trend_period"] = st.sidebar.number_input("SMA Tendencia (barras)", 10, 200, 50, 1, key="macro_sma_trend")
+        strategy_kwargs["sma_exit_period"] = st.sidebar.number_input("SMA Salida (barras)", 2, 30, 5, 1, key="macro_sma_exit")
+        strategy_kwargs["hard_stop_atr_mult"] = st.sidebar.number_input("Hard Stop ATR mult", 0.5, 5.0, 2.5, 0.1, key="macro_hard_stop")
+    elif strategy_name == "Cointegrated Pair Spread":
+        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia", value="Cointegrated Pair Spread", key="pair_name_input")
+        st.sidebar.markdown("**Parámetros Pair Spread**")
+        strategy_kwargs["z_entry"] = st.sidebar.number_input("Z-Score Entrada", 0.5, 5.0, 1.8, 0.1, key="pair_z_entry")
+        strategy_kwargs["lookback"] = st.sidebar.number_input("Lookback Z-Score", 5, 120, 20, 1, key="pair_lookback")
+        strategy_kwargs["z_exit"] = st.sidebar.number_input("Z-Score Salida", 0.0, 2.0, 0.0, 0.1, key="pair_z_exit")
+        strategy_kwargs["z_stop"] = st.sidebar.number_input("Z-Score Stop", 1.0, 5.0, 3.2, 0.1, key="pair_z_stop")
+    elif strategy_name == "Curve-Fitted Trap":
+        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia", value="Curve-Fitted Trap", key="trap_name_input")
+        st.sidebar.markdown("**Parámetros Curve-Fitted Trap**")
+        strategy_kwargs["fast_ema"] = st.sidebar.number_input("EMA Rápida", 2, 30, 7, 1, key="trap_fast_ema")
+        strategy_kwargs["rsi_thresh"] = st.sidebar.number_input("RSI Threshold", 30.0, 80.0, 53.0, 0.5, key="trap_rsi_thresh")
+        strategy_kwargs["rsi_period"] = st.sidebar.number_input("RSI Period", 2, 20, 5, 1, key="trap_rsi_period")
+    elif strategy_name == "Mean Reversion RSI(2) - Larry Connors (Long Only)":
+        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia", value="Larry Connors RSI(2)", key="connors_name_input")
+        st.sidebar.markdown("**Parámetros Larry Connors RSI(2)**")
+        strategy_kwargs["rsi_threshold"] = st.sidebar.number_input("Umbral RSI(2) Sobreventa", 1.0, 30.0, 10.0, 1.0, key="connors_rsi_thresh")
+        strategy_kwargs["rsi_period"] = st.sidebar.number_input("Periodo RSI(2)", 1, 10, 2, 1, key="connors_rsi_period")
+        strategy_kwargs["sma_trend_period"] = st.sidebar.number_input("SMA Tendencia", 50, 300, 200, 1, key="connors_sma_trend")
+        strategy_kwargs["sma_exit_period"] = st.sidebar.number_input("SMA Salida", 2, 20, 5, 1, key="connors_sma_exit")
+    elif strategy_name == "Personalizada (Escribir regla)":
+        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia Custom", value="Mi Estrategia Custom", key="custom_name_input")
+        custom_rule_text = st.sidebar.text_area("Regla en Lenguaje Natural", value="Comprar cuando RSI(14) < 30 y Cerrar cuando Precio > SMA(10)", key="custom_rule_input")
+        strategy_kwargs["rule_text"] = custom_rule_text
+        strategy_kwargs["custom_name"] = custom_strategy_name
+        strategy_kwargs["rsi_thresh"] = st.sidebar.number_input("RSI Threshold Custom (0 = Desactivado)", min_value=0.0, max_value=50.0, value=30.0, step=1.0, key="custom_rsi_thresh")
+        strategy_kwargs["rsi_period"] = st.sidebar.number_input("RSI Period Custom (0 = Desactivado)", min_value=0, max_value=30, value=14, step=1, key="custom_rsi_period")
+        strategy_kwargs["sma_trend"] = st.sidebar.number_input("SMA Tendencia Custom (0 = Desactivado)", min_value=0, max_value=300, value=200, step=1, key="custom_sma_trend")
+        strategy_kwargs["sma_exit"] = st.sidebar.number_input("SMA Salida Custom (0 = Desactivado)", min_value=0, max_value=50, value=10, step=1, key="custom_sma_exit")
+    else:
+        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia", value="Random Walk Control", key="random_name_input")
+        st.sidebar.markdown("**Parámetros Control Nulo**")
+        strategy_kwargs["lookback"] = st.sidebar.number_input("Lookback Volatilidad", 5, 100, 20, 1, key="control_lookback")
+        strategy_kwargs["band_threshold"] = st.sidebar.number_input("Band Threshold", 0.5, 5.0, 2.0, 0.1, key="control_band_thresh")
+        strategy_kwargs["seed"] = st.sidebar.number_input("Seed", 1, 10000, 42, 1, key="control_seed")
+
+# Gestión de estado para Re-Testeo y penalización de DSR
+if "last_sidebar_strategy" not in st.session_state or st.session_state.get("last_sidebar_strategy") != strategy_name:
+    st.session_state["last_sidebar_strategy"] = strategy_name
+    st.session_state["retest_performed"] = False
+    st.session_state["retest_trials_added"] = 0
+    if "active_rescue_kwargs" in st.session_state:
+        del st.session_state["active_rescue_kwargs"]
+    if "previous_audit_metrics" in st.session_state:
+        del st.session_state["previous_audit_metrics"]
+
+effective_strategy_kwargs = strategy_kwargs.copy()
+if st.session_state.get("retest_performed", False) and "active_rescue_kwargs" in st.session_state:
+    effective_strategy_kwargs.update(st.session_state["active_rescue_kwargs"])
+
+
+effective_n_trials = n_trials + st.session_state.get("retest_trials_added", 0)
+
+st.sidebar.markdown("---")
+st.sidebar.subheader("🏛️ Selector de Bróker y Fricción")
+broker_options = [
+    "Binance Futures (Taker)",
+    "IC Markets Raw",
+    "Pepperstone Standard",
+    "Interactive Brokers (US Equities)",
+    "FTMO / Prop Firm CFD",
+    "Topstep / Futuros CME",
+    "Bybit Perps",
+    "✍️ Otro (Escribir bróker)"
+]
+selected_broker = st.sidebar.selectbox("Bróker / Pasarela", broker_options, index=0)
+
+broker_profiles = {
+    "Binance Futures (Taker)": {"slip": 4.0, "comm": 4.0, "tail_mult": 2.5},
+    "IC Markets Raw": {"slip": 1.0, "comm": 3.5, "tail_mult": 1.5},
+    "Pepperstone Standard": {"slip": 8.0, "comm": 0.0, "tail_mult": 1.8},
+    "Interactive Brokers (US Equities)": {"slip": 1.5, "comm": 1.0, "tail_mult": 1.3},
+    "FTMO / Prop Firm CFD": {"slip": 5.0, "comm": 3.0, "tail_mult": 2.0},
+    "Topstep / Futuros CME": {"slip": 1.0, "comm": 2.0, "tail_mult": 1.8},
+    "Bybit Perps": {"slip": 5.0, "comm": 3.5, "tail_mult": 2.5},
+}
+
+if selected_broker == "✍️ Otro (Escribir bróker)":
+    custom_broker_name = st.sidebar.text_input("Nombre Bróker Custom", value="MiBróker")
+    broker_slip = st.sidebar.number_input("Slippage Base (bps)", 0.0, 100.0, 4.0, 0.5)
+    broker_comm = st.sidebar.number_input("Comisión Base (bps)", 0.0, 100.0, 5.0, 0.5)
+    broker_tail = st.sidebar.number_input("Multiplicador Cola Pesada", 1.0, 5.0, 2.0, 0.1)
+    broker_display_name = custom_broker_name
+else:
+    prof = broker_profiles.get(selected_broker, {"slip": 3.0, "comm": 3.0, "tail_mult": 2.0})
+    broker_slip = prof["slip"]
+    broker_comm = prof["comm"]
+    broker_tail = prof["tail_mult"]
+    broker_display_name = selected_broker
+
+st.sidebar.markdown("---")
+st.sidebar.subheader("💰 Gestión de Capital y Riesgo")
+account_capital = st.sidebar.number_input("Capital de Cuenta (USD)", min_value=1000.0, max_value=10000000.0, value=100000.0, step=1000.0)
+risk_pct_trade = st.sidebar.slider("Riesgo por Operación (%)", 0.1, 5.0, 1.0, 0.1, help="Porcentaje de capital arriesgado por trade (Grossman & Zhou).")
+
+st.sidebar.markdown("---")
+st.sidebar.subheader("💸 Costos de Transacción (override)")
+use_custom_costs = st.sidebar.checkbox("Usar costos personalizados", value=False)
+if use_custom_costs:
+    custom_slip = st.sidebar.number_input("Slippage (bps/lado)", 0.0, 100.0, 5.0, 0.5)
+    custom_comm = st.sidebar.number_input("Comisión (bps/lado)", 0.0, 100.0, 10.0, 0.5)
+else:
+    custom_slip = None
+    custom_comm = None
+
+run_audit = st.sidebar.button("🚀 EJECUTAR AUDITORÍA INSTITUCIONAL", type="primary", use_container_width=True)
+
+STRATEGY_MAP = {
+    "Macro Trend Momentum": macro_trend_momentum,
+    "Cointegrated Pair Spread": cointegrated_pair_spread,
+    "Curve-Fitted Trap": curve_fitted_trap,
+    "Random Walk Control": random_walk_control,
+    "Mean Reversion RSI(2) - Larry Connors (Long Only)": mean_reversion_rsi2_connors,
+}
+
+def _get_scalar_val(val: Any, default: float) -> float:
+    if val is None:
+        return default
+    if isinstance(val, (list, tuple)):
+        val = val[0] if len(val) > 0 else default
+    if isinstance(val, str) or isinstance(val, bool):
+        return default
+    if not isinstance(val, (int, float, np.number)):
+        return default
+    try:
+        return float(val)
+    except Exception:
+        return default
+
+
+def build_param_grid(base_kwargs: dict) -> dict:
+    grid = {}
+    for k, v in base_kwargs.items():
+        if k in ("rule_text", "custom_name", "seed"):
+            continue
+        scalar_v = _get_scalar_val(v, 1.0)
+        if isinstance(v, (int, float, list, tuple)):
+            if isinstance(v, int) or (isinstance(v, (list, tuple)) and isinstance(v[0], int)):
+                step = max(1, int(abs(scalar_v) * 0.2))
+                int_v = int(round(scalar_v))
+                grid[k] = [max(0, int_v - 2*step), max(0, int_v - step), int_v, int_v + step, int_v + 2*step]
+            else:
+                step = abs(scalar_v) * 0.2
+                grid[k] = [round(max(0.0, scalar_v - 2*step), 3), round(max(0.0, scalar_v - step), 3), round(scalar_v, 3), round(scalar_v + step, 3), round(scalar_v + 2*step, 3)]
+    return grid
+
+def process_csv_trades(data_input, broker_display_name, account_capital, broker_slip, broker_comm, broker_tail, rules_text):
+    if isinstance(data_input, pd.DataFrame):
+        df_clean = data_input.copy()
+        df_clean.columns = [str(c).replace('<', '').replace('>', '').strip().lower() for c in df_clean.columns]
+        cols_lower = list(df_clean.columns)
+        
+        has_ohlc = any(col in cols_lower for col in ["open", "high", "low", "close", "price"])
+        pnl_cols = [c for c in cols_lower if any(x in c for x in ["pnl", "profit", "gain", "return", "net", "result"])]
+        
+        # PROHIBICIÓN ESTRICTA: NUNCA tomar precios crudos (velas OHLC) como PnL
+        if has_ohlc and not pnl_cols:
+            err_dict = "🔴 No Validada (Azar / Sin Edge)"
+            rep_md = f"""# 🏛️ INFORME FORENSE INSTITUCIONAL - BLOQUEO DE PRECIOS CRUDOS (CSV)
+**Bróker:** {broker_display_name} | **Dictamen:** {err_dict}
+
+## 1. Resumen Ejecutivo y Veredicto del Semáforo
+- **Veredicto:** 🔴 **No Validada (Azar / Sin Edge)** (Bloqueo por Precios Crudos)
+- **Explicación:** Se ha detectado un archivo CSV que contiene datos de precios de mercado / velas OHLC en lugar de un **historial de operaciones cerradas** (Profit & Loss / PnL). Tomar precios de mercado como ganancias de trading genera falsos Profit Factors (como el falso PF 999.00).
+
+## 2. Reglas Auditadas y Perfil de Fricción del Bróker
+- **Reglas Declaradas:** {rules_text if rules_text and rules_text.strip() else "No especificadas."}
+- **Fricción:** Comisión: {broker_comm} bps | Slippage: {broker_slip} bps.
+
+## 3. Hoja de Ruta de Mejora (3 Acciones Concretas)
+1. **Exportar Historial de Operaciones Cerradas:** Exporta desde TradingView Strategy Tester o MetaTrader 5 Report el CSV con la columna **Profit / PnL** de trades cerrados.
+2. **Evitar Uso de Precios como Ganancias:** No utilices precios de mercado (Close/Open) como vector de rendimiento financiero.
+3. **Re-Auditar:** Vuelve a cargar el CSV correcto en la Pestaña 2.
+"""
+            return {
+                "success": False, "dictamen": err_dict, "n_trades": 0,
+                "pf_orig": 0.0, "pf_stress": 0.0, "max_dd_s": 0.0, "best_bps": 0.0, "p_value": 1.0,
+                "observed_sharpe": 0.0, "eq_orig": [account_capital], "eq_stress": [account_capital],
+                "report_md": rep_md, "broker_display_name": broker_display_name
+            }
+        
+        if pnl_cols:
+            series_pnl = pd.to_numeric(df_clean[pnl_cols[0]], errors="coerce").dropna()
+        else:
+            num_cols = df_clean.select_dtypes(include=[np.number]).columns
+            series_pnl = pd.to_numeric(df_clean[num_cols[-1]], errors="coerce").dropna() if len(num_cols) > 0 else pd.Series([], dtype=float)
+    else:
+        series_pnl = pd.Series(data_input).dropna()
+
+    n_trades = len(series_pnl)
+    if n_trades < 30:
+        err_dict = "🔴 No Validada (Azar / Sin Edge)"
+        rep_md = f"""# 🏛️ INFORME FORENSE INSTITUCIONAL - MUESTRA INSUFICIENTE (CSV)
+**Bróker:** {broker_display_name} | **Trades:** {n_trades} | **Dictamen:** {err_dict}
+
+## 1. Resumen Ejecutivo y Veredicto del Semáforo
+- **Veredicto:** 🔴 **No Validada (Azar / Sin Edge)** (Muestra Insuficiente < 30 trades)
+- **Explicación:** Se requieren al menos 30 trades independientes para significancia estadística.
+
+## 2. Hoja de Ruta de Mejora
+1. Extiende el periodo de backtest.
+2. Acumula al menos 50-100 operaciones.
+3. Re-audita el historial completo.
+"""
+        return {
+            "success": False, "dictamen": err_dict, "n_trades": n_trades,
+            "pf_orig": 0.0, "pf_stress": 0.0, "max_dd_s": 0.0, "best_bps": 0.0, "p_value": 1.0,
+            "observed_sharpe": 0.0, "eq_orig": [account_capital], "eq_stress": [account_capital],
+            "report_md": rep_md, "broker_display_name": broker_display_name
+        }
+
+    eq_orig = [account_capital]
+    for p in series_pnl: eq_orig.append(eq_orig[-1] + float(p))
+    wins_o = series_pnl[series_pnl > 0]
+    loss_o = series_pnl[series_pnl < 0]
+    
+    # ELIMINAR FALSO PF 999.00: Cap at 99.99 if no losses
+    if len(loss_o) == 0 or abs(loss_o.sum()) == 0:
+        pf_orig = 99.99 if len(wins_o) > 0 else 0.0
+    else:
+        pf_orig = float(wins_o.sum()) / float(abs(loss_o.sum()))
+    
+    s_rate, c_rate, tail = broker_slip / 10000.0, broker_comm / 10000.0, broker_tail
+    th_tail = np.percentile(series_pnl, 15) if len(series_pnl) > 10 else 0.0
+    pnl_stress = [float(p) - (10000.0 * c_rate) - (10000.0 * s_rate * (tail if p < th_tail else 1.0)) for p in series_pnl]
+    eq_stress = [account_capital]
+    for p in pnl_stress: eq_stress.append(eq_stress[-1] + p)
+    
+    wins_s = np.array(pnl_stress)[np.array(pnl_stress) > 0]
+    loss_s = np.array(pnl_stress)[np.array(pnl_stress) < 0]
+    
+    if len(loss_s) == 0 or abs(loss_s.sum()) == 0:
+        pf_stress = 99.99 if len(wins_s) > 0 else 0.0
+    else:
+        pf_stress = float(wins_s.sum()) / float(abs(loss_s.sum()))
+    
+    arr_s = np.array(eq_stress)
+    max_dd_s = abs(float(((arr_s - np.maximum.accumulate(arr_s)) / np.maximum.accumulate(arr_s) * 100.0).min())) if len(arr_s) > 0 else 0.0
+    best_bps = (sum(series_pnl) / (len(series_pnl) * account_capital)) * 10000.0 if len(series_pnl) > 0 and account_capital > 0 else 0.0
+    
+    ev_orig = float(series_pnl.mean()) if len(series_pnl) > 0 else 0.0
+    ev_stress = float(np.mean(pnl_stress)) if len(pnl_stress) > 0 else 0.0
+
+    observed_sharpe = (np.mean(series_pnl) / np.std(series_pnl, ddof=1)) * np.sqrt(252) if np.std(series_pnl, ddof=1) > 0 else 0.0
+    np.random.seed(42)
+    perm_sharpes = []
+    for _ in range(1000):
+        shuffled = np.random.permutation(series_pnl)
+        s_std = np.std(shuffled, ddof=1)
+        perm_sharpes.append((np.mean(shuffled) / s_std) * np.sqrt(252) if s_std > 0 else 0.0)
+    p_value = float(np.mean(np.array(perm_sharpes) >= observed_sharpe))
+    
+    # COHERENCIA ESTRICTA ENTRE SEMÁFORO Y TEST DEL MONO / BEST / PF
+    if p_value >= 0.05 or pf_stress <= 1.0 or best_bps < 5.0:
+        semaforo = "🔴 No Validada (Azar / Sin Edge)"
+    elif best_bps >= 15.0:
+        semaforo = "🟢 Robusto"
+    else:
+        semaforo = "🟡 Sensible a Costos"
+
+    rules_doc = rules_text.strip() if rules_text and rules_text.strip() else "No especificadas."
+    
+    # Mensajes de interpretación extraídos fuera del f-string para evitar backslashes en expresiones
+    msg_robusto = 'La estrategia demuestra un borde estadístico genuino ($p < 0.05$) y una sólida tolerancia a los costos de fricción del bróker ($BEST \\ge 15\\text{ bps}$).'
+    msg_sensible = 'La estrategia demuestra un borde estadístico genuino ($p < 0.05$), aunque presenta sensibilidad moderada a los costos ($5 \\le BEST < 15\\text{ bps}$).'
+    msg_no_valida = 'La estrategia NO supera los filtros de robustez institucional. Presenta un $p$-value del Test del Mono $\\ge 0.05$ (explicable por azar), un Profit Factor estresado $\\le 1.0$, o una tolerancia a fricciones insuficiente ($BEST < 5\\text{ bps}$). Operarla en vivo con dinero real conlleva alto riesgo de ruina por costos de bróker.'
+    
+    report_md = f"""# 🏛️ INFORME FORENSE INSTITUCIONAL DE HISTORIAL EXTERNO (CSV)
+
+---
+
+## 1. Resumen Ejecutivo y Veredicto del Semáforo
+- **Bróker Auditado:** `{broker_display_name}`
+- **Total de Operaciones Analizadas:** `{n_trades}`
+- **Veredicto del Semáforo:** **{semaforo}**
+- **Interpretación Pedagógica:** 
+  {msg_robusto if best_bps >= 15.0 and p_value < 0.05 and pf_stress > 1.0 else (msg_sensible if 5.0 <= best_bps < 15.0 and p_value < 0.05 and pf_stress > 1.0 else msg_no_valida)}
+
+---
+
+## 2. Reglas Auditadas y Perfil de Fricción del Bróker
+- **Reglas Declaradas de la Estrategia:** 
+  > {rules_doc}
+- **Parámetros de Fricción Aplicados:**
+  - **Capital Inicial de Cuenta:** `${account_capital:,.2f}`
+  - **Comisión Fija por Trade:** `{broker_comm:.1f} bps`
+  - **Deslizamiento (Slippage Base):** `{broker_slip:.1f} bps`
+  - **Multiplicador de Cola Pesada (Tail Risk):** `{broker_tail:.1f}x` (aplicado al percentil 15 de peor desempeño)
+
+---
+
+## 3. Tabla Comparativa de Degradación (Original vs. Estresada)
+
+| Métrica Clave | Backtest Original | Backtest Estresado (Bróker Real) | Impacto / Degradación |
+| :--- | :---: | :---: | :--- |
+| **Profit Factor (PF)** | `{pf_orig:.2f}` | `{pf_stress:.2f}` | `{(pf_stress - pf_orig):+.2f}` |
+| **Esperanza Matemática (EV / Trade)** | `${ev_orig:,.2f}` | `${ev_stress:,.2f}` | `{(ev_stress - ev_orig):+.2f}` |
+| **Max Drawdown (Max DD)** | `0.00%` (Ideal) | `{max_dd_s:.2f}%` | `-` |
+| **Tolerancia a Deslizamiento (BEST)** | - | `{best_bps:.2f} bps` | Margen de seguridad contra slippage |
+| **Test del Mono (p-value, 1,000 sims)** | - | `{p_value:.5f}` | `{'Aceptado (Alpha Genuino)' if p_value < 0.05 else 'Rechazado (Azar)'}` |
+
+---
+
+## 4. Diagnóstico Forense: ¿Por qué falla o dónde está el riesgo?
+- **Análisis de Frecuencia y Sobre-operación:** Con `{n_trades}` trades analizados, la estrategia {'mantiene una frecuencia adecuada' if n_trades >= 50 else 'muestra una muestra reducida que incrementa la varianza muestral'}.
+- **Margen Bruto vs. Spread del Bróker:** {'El margen por operación supera holgadamente el costo combinado de comisión y deslizamiento.' if best_bps >= 15.0 else 'El margen bruto por operación es estrecho, lo que significa que el spread y las comisiones del bróker consumen una parte crítica de la ventaja matemática.'}
+- **Dependencia de Rachas (Tail Risk):** La simulación de colas pesadas (`{broker_tail}x` en el peor 15% de trades) revela cómo el sistema soporta eventos de alta volatilidad o deslizamiento extremo en aperturas de sesión y noticias macroeconómicas.
+
+---
+
+## 5. Hoja de Ruta de Mejora (3 Acciones Concretas)
+1. **Filtrado de Régimen de Mercado:** Incorporar un filtro de volatilidad o tendencia (ej. Exponente de Hurst $H > 0.55$ o SMA de 200 periodos) para evitar operar en mercados laterales o ruidosos donde las comisiones erosionan la ganancia.
+2. **Optimización de la Relación Riesgo:Beneficio (R:R):** Ampliar el objetivo de Take Profit o ajustar el Stop Loss dinámico para elevar la esperanza matemática por trade por encima de los costos de fricción de `{broker_comm + broker_slip:.1f} bps`.
+3. **Reducción de Frecuencia Operativa:** Eliminar las entradas marginales de menor convicción para disminuir la exposición acumulada a comisiones de bróker, priorizando calidad sobre cantidad de operaciones.
+
+---
+*Generado por QuantLab Institutional Forensic Engine - 2026*
+"""
+    return {
+        "success": True,
+        "dictamen": semaforo,
+        "n_trades": n_trades,
+        "pf_orig": pf_orig,
+        "pf_stress": pf_stress,
+        "max_dd_s": max_dd_s,
+        "best_bps": best_bps,
+        "p_value": p_value,
+        "observed_sharpe": observed_sharpe,
+        "eq_orig": eq_orig,
+        "eq_stress": eq_stress,
+        "report_md": report_md,
+        "broker_display_name": broker_display_name
+    }
+
+
+tab1, tab2 = st.tabs(["🔬 Laboratorio de Reglas y Backtest", "📂 Auditar CSV Externo (TradingView / MT5)"])
+
+with tab1:
+    st.title("🧪 QuantLab Institutional – Probador de Estrategias No-Code")
+    st.caption("Auditoría forense con Deflated Sharpe Ratio, Test del Mono, Análisis de Régimen (Hurst/OU) y Generador Fase 4.")
+
+    with st.expander("📘 Guía Rápida: Cómo Auditar tu Estrategia Paso a Paso", expanded=False):
+        st.markdown(r"""
+        ### 🎛️ Cómo Rellenar la Barra Lateral Paso a Paso (Si es tu Primera Vez)
+
+        Si nunca has usado una herramienta de auditoría cuantitativa, sigue esta guía rápida para saber **qué tocar y qué dejar intacto**:
+
+        * **1. 🧪 Configuración de Auditoría (Mercado y Temporalidad):**
+          * **Clase de Activo y Símbolo:** Elige el mercado (*Criptomonedas, Índices, Acciones, Forex*) y el activo que operas (ej. `BTC-USD`, `EURUSD=X`, `QQQ`).
+          * **Temporalidad:** Usa **`1D` (Diario)** o **`1H` / `4H`** para análisis directo desde internet. *Nota importante:* Si operas en **5 minutos (`5m`) o 1 minuto (`1m`)**, los servidores gratuitos limitan el historial intradía; en ese caso, exporta tu archivo desde TradingView o MetaTrader 5 y súbelo en la segunda pestaña (**`📂 Auditar CSV Externo`**).
+          * **Historial y Mínimo de años:** Déjalos en sus valores por defecto (`5.50` y `5.00`) para asegurar que haya suficientes ciclos de mercado.
+
+        * **2. 📊 Deflated Sharpe Ratio (Qué dejar intacto):**
+          * **Nº de ensayos (`N`):** Si es la **primera vez** que pruebas esta idea, cámbialo a **`1`** (o déjalo en `5`). Solo súbelo a `20` o `50` si ya estuviste probando muchas variantes antes.
+          * **Tasa libre de riesgo anual (`0,0000`) y Factor de anualización:** **¡Déjalos intactos!** El sistema los ajusta automáticamente (`365` para Cripto y `252` para Bolsa/Forex).
+
+        * **3. 🧠 Estrategia a Auditar (Cómo Escribir tu Regla Manual):**
+          * En **Estrategia a auditar**, selecciona **`Regla Personalizada (No-Code / Lenguaje Natural)`** (o `Custom Rule`) para escribir tu propia estrategia en español sin saber programar.
+          * **¿Cómo dejar un parámetro desactivado o en `0`?** Si tu estrategia **no usa** Stop Loss fijo, Take Profit fijo o límite de tiempo, pon **`0`** en ese campo y el motor usará únicamente tu regla de salida en el gráfico.
+
+        * **4. 🏛️ Selector de Bróker, Capital y 💸 Costos:**
+          * **Bróker / Pasarela:** Elige el más parecido al tuyo para que el sistema descuente automáticamente las comisiones y el spread reales.
+          * **Capital y Riesgo por Operación:** Por defecto viene en `$100,000` y `1.00%` de riesgo por operación (estándar de cuentas de fondeo). Puedes ajustarlo a tu cuenta real.
+          * **💸 Costos de Transacción (override):** **Déjalo desmarcado** a menos que conozcas exactamente cuánto pagas en comisiones por lote y quieras escribirlo tú mismo.
+
+        ---
+
+        ### 📘 Guía Rápida: Cómo Auditar tu Estrategia Paso a Paso
+
+        1. **Cómo Elegir Activo y Clase de Activo:**
+           - En el panel lateral, selecciona la clase de activo (*Criptomonedas, Índices Bursátiles, Acciones / ETFs, Commodities, Forex*) y el símbolo o ticker (o ingresa un símbolo manual). Esto asegura una ingesta de datos limpios y la correcta aplicación de fricciones.
+
+        2. **Qué Significa el Número de Ensayos (`n_trials`) para Evitar Data Mining:**
+           - El parámetro `n_trials` ($N$) indica cuántas configuraciones o backtests probaste antes de decidir la estrategia. Cuanto mayor es $N$, mayor es la probabilidad de sobreajuste (*overfitting*). El **Deflated Sharpe Ratio (DSR)** penaliza automáticamente el Sharpe observado para descontar la suerte estadística.
+
+        3. **Cómo Leer el Semáforo DSR, Test del Mono y Exponente de Hurst:**
+           - **Semáforo DSR:** 🟢 Aprobada (rendimiento genuino), 🟡 Marginal (precaución) o 🔴 Descartada (explicable por azar).
+           - **Test del Mono (White's Reality Check):** Evalúa si la estrategia supera a 1,000 permutaciones aleatorias (p-value < 0.05).
+           - **Exponente de Hurst ($H$):** Mide la estructura fractal del activo (tendencial $H > 0.55$, reversión a la media $H < 0.45$, o ruido $H \approx 0.50$).
+           - **WFER (Walk-Forward Efficiency Ratio):** Mide si la ventaja estadística se mantiene fuera de muestra (se exige >= 50%).
+           - **CPCV (Combinatorial Purged Cross-Validation):** Valida la consistencia en múltiples particiones cruzadas sin filtración de datos futuros (look-ahead bias).
+
+        4. **Cómo Usar el Re-Testeo y Descargar el Código Pine Script / Manual:**
+           - Utiliza el **Diagnóstico de Rescate y Re-Testeo** para aplicar ajustes guiados anti-overfitting y re-evaluar con penalización de ensayos.
+           - Si la estrategia supera los filtros (🟢 o 🟡), genera y descarga la **Ficha Técnica Operativa (.md)** y el **Código Pine Script v5 (.pine)** para TradingView.
+
+        0. **🔭 Paso Previo Recomendado — Radiografía Estadística del Activo (AED In-Sample):**
+           - Antes de optimizar reglas, revisa la **Radiografía Previa del Activo (70% In-Sample)**: mide la autocorrelación diaria, el retorno tras cierres extremos (**IBS**) y **RSI(2)** para saber si el mercado favorece **reversión a la media** o **continuación de tendencia**, manteniendo sellado el **30% Out-of-Sample** en la bóveda.
+
+        5. **📂 Cómo Usar la Auditoría de CSV Externo y Leer la Métrica BEST:**
+           - **Qué puedes esperar:** Sube 1 o varios CSVs (hasta 200 MB, tanto de operaciones cerradas de TradingView/MT5 como de velas OHLCV con reglas escritas) y pulsa el botón manual de inicio.
+           - **Qué significa BEST (Break-Even Slippage Tolerance):** Los *basis points* (bps) máximos de deslizamiento y spread extra que soporta la estrategia antes de que su esperanza matemática caiga a cero (🟢 > 15 bps robusto, 🟡 5–15 bps sensible, 🔴 < 5 bps frágil).
+        """)
+
+    if not run_audit:
+        st.info("Configure los parámetros en la barra lateral y pulse **EJECUTAR AUDITORÍA INSTITUCIONAL**.")
+    else:
+            with st.spinner(f"Descargando y normalizando {symbol} ({asset_class} {timeframe})..."):
+                try:
+                    ingestion = load_market_data(
+                        asset_class=asset_class,
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        years=years,
+                        min_years=min_years,
+                        strict_min_years=strict_min,
+                    )
+                    df = ingestion.df.copy()
+                except Exception as e:
+                    st.error(f"❌ Error en ingesta de datos: {e}")
+                    st.stop()
+
+            with st.expander("📋 Ficha de Trazabilidad de Datos", expanded=True):
+                ingestion.print_banner()
+                col1, col2, col3, col4 = st.columns(4)
+                col1.metric("Proveedor", ingestion.provider_used)
+                col2.metric("Velas cerradas", f"{ingestion.rows:,}")
+                col3.metric("Rango temporal", f"{ingestion.span_years:.2f} años")
+                col4.metric("≥ 5 años", "✅ VERIFICADO" if ingestion.is_min_span_valid else "⚠️ INSUFICIENTE")
+                st.caption(f"UTC: {ingestion.start_utc} → {ingestion.end_utc} | Costos: {ingestion.commission_bps:.1f} bps comm + {ingestion.slippage_bps:.1f} bps slip")
+
+            # --- LABORATORIO CIENTIFICO INTEGRADO (IS >= 3a · BOVEDA OOS >= 2a · AED NEUTRAL · LIMITE 3 INTENTOS) ---
+            if "intentos_is_por_activo" not in st.session_state:
+                st.session_state["intentos_is_por_activo"] = {}
+            clave_activo = f"{symbol}_{timeframe}"
+            if run_audit:
+                st.session_state["intentos_is_por_activo"][clave_activo] = st.session_state["intentos_is_por_activo"].get(clave_activo, 0) + 1
+            intento_actual = st.session_state["intentos_is_por_activo"].get(clave_activo, 1)
+
+            oos_yr_val = oos_years_cfg if "oos_years_cfg" in locals() else 2.0
+            boveda_info = particionar_boveda_oos(df, ratio_is=0.70, oos_years=oos_yr_val)
+            aed_res = ejecutar_aed_insample(boveda_info["df_is"])
+            la_res = auditar_lookahead_recursivo(boveda_info["df_is"])
+            zr_res = evaluar_zonas_robustas(boveda_info["df_is"], friction_bps=_resolve_friction_bps(asset_class))
+
+            if intento_actual > 3:
+                st.error(
+                    f"🛑 **Protocolo Anti-Overfitting (Límite de 3 Intentos Alcanzado en `{symbol}`):** "
+                    "Ya realizaste 3 pruebas sobre el tramo In-Sample de este activo. Seguir ajustando reglas sobre los mismos datos "
+                    "produce sobreajuste (data mining). **Recomendación:** Cambia de activo o de familia de estrategia antes de continuar."
+                )
+            else:
+                st.info(f"🧭 **Control de Rigor In-Sample:** Intento **{intento_actual} de 3** en `{symbol}` (Bóveda OOS de `{oos_yr_val:.1f}` años sellada con SHA-256).")
+
+            with st.expander("🔭 Radiografía Neutral del Activo (AED In-Sample) & Catálogo de Hipótesis Plausibles", expanded=True):
+                st.caption("Si tu estrategia inicial no supera los filtros, revisa aquí la física objetiva del activo (solo en In-Sample) y las familias de reglas plausibles para tu siguiente intento sin contaminar la Bóveda OOS.")
+                b1, b2, b3, b4 = st.columns(4)
+                b1.metric("Tramo In-Sample", f"{boveda_info['barras_is']} barras", f"Hasta {boveda_info['fecha_corte']}")
+                b2.metric("Bóveda OOS Sellada", f"{boveda_info['barras_oos']} barras", "🔒 Sellada" if not st.session_state.get("boveda_oos_abierta") else "🔓 Abierta")
+                b3.metric("Anti Look-Ahead", "OK (0 sesgos)" if la_res["aprobado"] else "ALERTA", f"{la_res['cortes']} cortes")
+                b4.metric("Meseta Paramétrica", f"{zr_res['pct_rentable']}% vecinos", "Sólida" if zr_res["es_meseta"] else "Sensible")
+
+                if aed_res.get("valido"):
+                    st.markdown(aed_res["diagnostico"])
+                    st.markdown("**🧩 Catálogo Acotado de Hipótesis Plausibles (Para Probar en In-Sample, No Garantías):**")
+                    for hp in aed_res.get("hipotesis_plausibles", []):
+                        st.markdown(f"- {hp}")
+
+                sub_aed, sub_zr, sub_oos = st.tabs([
+                    "📊 Física del Precio (AED Neutral IS)",
+                    "🏔️ Rejilla de Zonas Robustas",
+                    "🔐 Bóveda Out-of-Sample (Ciega)"
+                ])
+
+                with sub_aed:
+                    if aed_res.get("valido"):
+                        m1, m2, m3, m4 = st.columns(4)
+                        m1.metric("Hurst In-Sample", f"{aed_res['hurst_is']}")
+                        m2.metric("Autocorrelación 1d", f"{aed_res['autocorr_1']}")
+                        m3.metric("Autocorrelación 5d", f"{aed_res['autocorr_5']}")
+                        m4.metric("Volatilidad Anual", f"{aed_res['volatilidad_anual_pct']}%")
+                        st.dataframe(aed_res["tabla_horizontes"], use_container_width=True)
+
+                with sub_zr:
+                    st.markdown(f"**Estabilidad Paramétrica:** {zr_res['veredicto']} (PF medio vecinos: `{zr_res['pf_medio']}`)")
+                    st.dataframe(zr_res["tabla"], use_container_width=True, height=200)
+
+                with sub_oos:
+                    if not st.session_state.get("boveda_oos_abierta", False):
+                        st.warning(f"🔒 Bóveda OOS sellada (SHA-256: `{boveda_info['hash_oos'][:16]}...`). Asegúrate de aprobar primero los filtros forenses en In-Sample dentro de tus 3 intentos antes de abrir los datos ciegos.")
+                        if st.button("🔓 Autorizar Apertura de Bóveda Out-of-Sample", key="btn_abrir_oos_tab1"):
+                            st.session_state["boveda_oos_abierta"] = True
+                            st.rerun()
+                    else:
+                        st.success("🔓 Bóveda Out-of-Sample abierta bajo autorización explícita del usuario.")
+                        oos_aed = ejecutar_aed_insample(boveda_info["df_oos"])
+                        if oos_aed.get("valido"):
+                            oa1, oa2, oa3 = st.columns(3)
+                            oa1.metric("Barras Ciegas OOS", f"{oos_aed['barras_is']}")
+                            oa2.metric("Hurst OOS", f"{oos_aed['hurst_is']}")
+                            oa3.metric("Volatilidad Anual OOS", f"{oos_aed['volatilidad_anual_pct']}%")
+from datetime import datetime, timezone
+import csv
+#!/usr/bin/env python3
+"""
+app_probador.py - Interfaz No-Code Streamlit para Auditoría Cuantitativa Institucional
+Probador de Estrategias con Deflated Sharpe Ratio (DSR), Test del Mono, Análisis de Régimen y Generador Fase 4.
+Ejecución: streamlit run app_probador.py
+"""
+from typing import Any
+import sys
+import os
+import gc
+import traceback
+from pathlib import Path
+
+def _resolve_friction_bps(*args, **kwargs) -> float:
+    for val in list(args) + list(kwargs.values()):
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            return float(val)
+        if isinstance(val, str):
+            v = val.lower()
+            if "cripto" in v or "crypto" in v:
+                return 10.0
+            if "forex" in v or "divisa" in v:
+                return 2.0
+            if "indice" in v or "índice" in v or "index" in v:
+                return 3.0
+    return 5.0
+
+# Añadir src/python_modules al path para importaciones internas
+PROJECT_ROOT = Path(__file__).parent
+SRC_MODULES = PROJECT_ROOT / "src" / "python_modules"
+sys.path.insert(0, str(SRC_MODULES))
+
+import streamlit as st
+import numpy as np
+import pandas as pd
+import json
+
+from data_engine import load_market_data, DataIngestionResult
+from strategies import (
+    macro_trend_momentum,
+    cointegrated_pair_spread,
+    curve_fitted_trap,
+    random_walk_control,
+    mean_reversion_rsi2_connors,
+    custom_rule_strategy,
+)
+from torture_engine import run_institutional_audit
+from phase1_backtest_robustness import deflated_sharpe_ratio
+from phase4_deployment_generator import generate_phase4_deployment_package
+from scientific_protocol import (
+    particionar_boveda_oos,
+    ejecutar_aed_insample,
+    auditar_lookahead_recursivo,
+    evaluar_zonas_robustas,
+    generar_paquete_mql5_real,
+)
+
+def generate_forensic_report_md(audit_data: dict, dsr_data: dict, monkey_data: dict, hurst_data: dict, strategy_name: str, symbol: str, broker_name: str, best_val: float = None) -> str:
+    verdict = dsr_data.get("verdict", "DESCARTADA")
+    sharpe = audit_data.get("sharpe_net", dsr_data.get("observed_sharpe", 0.0))
+    pf = audit_data.get("profit_factor", 1.0)
+    p_val = monkey_data.get("p_value", 1.0)
+    hurst = hurst_data.get("hurst_exponent", 0.5)
+    regime = hurst_data.get("regime", "N/A")
+    
+    report = f"""# INFORME FORENSE DE AUDITORÍA CUANTITATIVA
+**Estrategia:** {strategy_name}  
+**Activo / Símbolo:** {symbol}  
+**Bróker / Pasarela:** {broker_name}  
+**Dictamen Institucional:** {verdict}  
+
+---
+
+## 1. RESUMEN EJECUTIVO Y DIAGNÓSTICO
+El presente informe detalla la evaluación forense de la estrategia bajo los estándares cuantitativos institucionales (Deflated Sharpe Ratio, Test del Mono de White, Análisis Fractal de Hurst y Pruebas de Estrés por Fricción).
+
+- **Sharpe Neto Anualizado:** `{sharpe:.2f}`
+- **Profit Factor:** `{pf:.2f}`
+- **Probabilidad Genuina (DSR):** `{dsr_data.get('prob_genuine', 0):.2%}`
+- **p-value (Test del Mono):** `{p_val:.5f}` ({'Alpha Validado' if monkey_data.get('alpha_validated') else 'No Validado / Azar'})
+- **Exponente de Hurst (H):** `{hurst:.3f}` ({regime})
+"""
+    if best_val is not None:
+        report += f"- **Métrica BEST (Break-Even Slippage Tolerance):** `{best_val:.2f} bps`\n"
+
+    report += f"""
+---
+
+## 2. ANÁLISIS DE POR QUÉ PASÓ O FALLÓ LOS FILTROS
+1. **Minería de Datos y Deflated Sharpe Ratio (DSR):** Con N = {dsr_data.get('n_trials', 20)} ensayos probados, el Sharpe deflactado de `{dsr_data.get('deflated_sharpe', 0):.2f}` {'confirma solidez estadística' if '🟢' in verdict or '🟡' in verdict else 'revela sobreajuste estocástico o Sharpe espurio'}.
+2. **Prueba de Realidad (Test del Mono):** El p-value de `{p_val:.4f}` indica que el rendimiento {'supera estadísticamente' if monkey_data.get('alpha_validated') else 'no logra distinguirse de'} un proceso de paseo aleatorio con 1,000 permutaciones bootstrap.
+3. **Alineación de Régimen Fractal:** El activo muestra un régimen de `{regime}` (Hurst = `{hurst:.3f}`). {'La estrategia está correctamente alineada con la persistencia/antipersistencia del subyacente' if ('Trend' in strategy_name and hurst > 0.55) or ('Reversion' in strategy_name and hurst < 0.45) else 'Se detecta un desfase entre la hipótesis operativa de la estrategia y la estructura fractal real del activo'}.
+
+---
+
+## 3. RECOMENDACIONES CONCRETAS DE AJUSTE
+- **Fricciones y Slippage:** Validar que el deslizamiento real operado en `{broker_name}` no exceda el umbral crítico de tolerancia.
+- **Gestión de Riesgo:** Mantener estrictamente el riesgo por operación en `1.0%` del capital y activar los circuit breakers de drawdown según Grossman & Zhou.
+- **Recalibración de Parámetros:** Si el dictamen fue desfavorable, evite la optimización ciega y re-evalúe la tesis de ventaja estadística con ventanas de prueba fuera de muestra (WFA >= 50%).
+
+---
+*Generado por QuantLab Institutional Audit Engine - 2026*
+"""
+    return report.strip()
+
+st.set_page_config(
+    page_title="QuantLab Institutional - Probador de Estrategias",
+    page_icon="🧪",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# --- SISTEMA DE ACCESO POR ROLES, GOOGLE OAUTH Y REGISTRO CON CORREO ---
+def get_secret_password(key: str, default: str) -> str:
+    try:
+        if key in st.secrets:
+            return str(st.secrets[key])
+    except Exception:
+        pass
+    if key in os.environ:
+        return str(os.environ[key])
+    return default
+
+def _registrar_usuario_lead(nombre: str, email: str, metodo: str) -> None:
+    try:
+        data_dir = PROJECT_ROOT / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        csv_path = data_dir / "usuarios_registrados.csv"
+        existe = csv_path.exists()
+        ya_registrado = False
+        if existe:
+            contenido = csv_path.read_text(encoding="utf-8")
+            if email.lower() in contenido.lower():
+                ya_registrado = True
+        if not ya_registrado:
+            with open(csv_path, "a", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                if not existe:
+                    writer.writerow(["fecha_utc", "nombre", "email", "metodo_acceso", "estado_trial"])
+                writer.writerow([datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), nombre.strip(), email.strip().lower(), metodo, "Trial 7 Dias"])
+    except Exception:
+        pass
+
+ADMIN_PWD = get_secret_password("ADMIN_PASSWORD", "ADMIN2026")
+CLIENT_PWD = get_secret_password("CLIENT_PASSWORD", "QUANT2026")
+TRIAL_PWD = get_secret_password("TRIAL_PASSWORD", "BETA7DIAS")
+
+if "rol" not in st.session_state:
+    st.session_state["rol"] = None
+if "user_email" not in st.session_state:
+    st.session_state["user_email"] = ""
+if "user_name" not in st.session_state:
+    st.session_state["user_name"] = ""
+if "cookies_aceptadas" not in st.session_state:
+    st.session_state["cookies_aceptadas"] = False
+
+# Verificar si el usuario inicio sesion via Google OAuth nativo (st.login)
+try:
+    if hasattr(st, "user") and getattr(st.user, "is_logged_in", False):
+        g_email = getattr(st.user, "email", "")
+        g_name = getattr(st.user, "name", "Trader Google")
+        if g_email and st.session_state["rol"] is None:
+            st.session_state["rol"] = "trial"
+            st.session_state["user_email"] = g_email
+            st.session_state["user_name"] = g_name
+            _registrar_usuario_lead(g_name, g_email, "Google OAuth")
+except Exception:
+    pass
+
+if st.session_state["rol"] is None:
+    st.title("🛡️ Edge-Validator | Laboratorio Cuantitativo")
+    st.markdown("Valida tus estrategias contra datos reales y comisiones antes de arriesgar un solo dólar en tu cuenta real.")
+
+    # Aviso de Cookies Tecnicas
+    if not st.session_state["cookies_aceptadas"]:
+        c_ck1, c_ck2 = st.columns([4, 1])
+        c_ck1.info("🍪 **Aviso de Cookies y Privacidad:** Utilizamos cookies técnicas estrictamente necesarias para mantener tu sesión activa y gestionar tu pase de prueba gratuita de 7 días.")
+        if c_ck2.button("Aceptar Cookies", use_container_width=True):
+            st.session_state["cookies_aceptadas"] = True
+            st.rerun()
+
+    tab_reg, tab_google, tab_key = st.tabs([
+        "✉️ Prueba Gratis 7 Días (Con Correo)",
+        "🔵 Continuar con Google",
+        "🔑 Acceso con Clave Directa"
+    ])
+
+    with tab_reg:
+        st.markdown("#### Crea tu acceso gratuito por 7 días")
+        with st.form("register_email_form"):
+            reg_name = st.text_input("Tu Nombre o Alias de Trader", placeholder="Ej. Carlos M.")
+            reg_email = st.text_input("Tu Correo Electrónico (para activar tu pase y soporte)", placeholder="tu.correo@ejemplo.com")
+            acepta_legal = st.checkbox("Acepto los Términos de Uso, la Política de Privacidad y el Descargo de Riesgo del software.", value=True)
+            submit_reg = st.form_submit_button("Activar Prueba Gratuita de 7 Días", type="primary", use_container_width=True)
+
+            if submit_reg:
+                if not reg_email or "@" not in reg_email or "." not in reg_email:
+                    st.error("❌ Por favor, ingresa un correo electrónico válido.")
+                elif not acepta_legal:
+                    st.error("❌ Debes aceptar los Términos de Uso y la Política de Privacidad para continuar.")
+                else:
+                    nombre_final = reg_name.strip() or reg_email.split("@")[0]
+                    st.session_state["rol"] = "trial"
+                    st.session_state["user_email"] = reg_email.strip().lower()
+                    st.session_state["user_name"] = nombre_final
+                    st.session_state["cookies_aceptadas"] = True
+                    _registrar_usuario_lead(nombre_final, reg_email, "Registro Correo")
+                    st.success(f"✅ ¡Bienvenido, {nombre_final}! Pase de prueba de 7 días activado.")
+                    st.rerun()
+
+    with tab_google:
+        st.markdown("#### Acceso rápido con tu cuenta de Google")
+        st.caption("Al continuar con Google, autorizas el uso de tu nombre y correo electrónico exclusivamente para gestionar tu acceso y seguimiento técnico.")
+        if hasattr(st, "login"):
+            if st.button("🔵 Iniciar Sesión con Google", type="primary", use_container_width=True):
+                try:
+                    st.login("google")
+                except Exception as err:
+                    st.error(f"Detalle técnico OAuth: {err}")
+        else:
+            st.info("ℹ️ Usa la pestaña **Prueba Gratis 7 Días (Con Correo)** para ingresar de inmediato.")
+
+    with tab_key:
+        st.markdown("#### Ingreso con Clave de Administrador, Cliente o Pase Beta")
+        with st.form("login_form"):
+            pwd_input = st.text_input("Contraseña de Acceso", type="password")
+            submit_login = st.form_submit_button("Ingresar", type="primary", use_container_width=True)
+
+            if submit_login:
+                if pwd_input == ADMIN_PWD:
+                    st.session_state["rol"] = "admin"
+                    st.session_state["user_name"] = "Administrador"
+                    st.rerun()
+                elif pwd_input == CLIENT_PWD:
+                    st.session_state["rol"] = "cliente"
+                    st.session_state["user_name"] = "Cliente Pro"
+                    st.rerun()
+                elif pwd_input == TRIAL_PWD:
+                    st.session_state["rol"] = "trial"
+                    st.session_state["user_name"] = "Invitado Beta"
+                    st.rerun()
+                else:
+                    st.error("❌ Contraseña incorrecta. Verifique sus credenciales.")
+
+    st.markdown("---")
+    with st.expander("⚖️ Términos de Uso, Política de Privacidad, Cookies y Descargo de Riesgo", expanded=False):
+        st.markdown("""
+        - **Naturaleza del Software:** Edge-Validator es una herramienta tecnológica de simulación histórica y análisis estadístico. **No constituye asesoría financiera, recomendación de inversión ni gestión de capital.**
+        - **Descargo de Riesgo:** Operar en mercados financieros (Forex, Criptomonedas, Índices, Futuros y Acciones) conlleva un alto nivel de riesgo. Los resultados obtenidos en simulaciones históricas o fuera de muestra no garantizan rendimientos futuros.
+        - **Privacidad y Cookies:** Solo recopilamos tu nombre y correo electrónico para gestionar tu licencia o período de prueba de 7 días y enviarte soporte técnico relacionado con la herramienta. No vendemos ni cedemos tus datos a terceros. Puedes solicitar la eliminación de tu correo en cualquier momento.
+        """)
+    st.stop()
+
+# Ocultar barra tecnica si es cliente o trial
+if st.session_state["rol"] in ("cliente", "trial"):
+    st.markdown(
+        """
+        <style>
+        #MainMenu {visibility: hidden;}
+        footer {visibility: hidden;}
+        [data-testid="stToolbar"] {visibility: hidden;}
+        </style>
+        """,
+        unsafe_allow_html=True
+    )
+
+# Mostrar rol activo, correo y boton de cerrar sesion en el sidebar
+st.sidebar.markdown("---")
+st.sidebar.caption(f"👤 Usuario: **{st.session_state.get('user_name') or st.session_state['rol'].upper()}**")
+if st.session_state.get("user_email"):
+    st.sidebar.caption(f"✉️ `{st.session_state['user_email']}`")
+if st.session_state["rol"] == "trial":
+    st.sidebar.caption("🎟️ Pase de Prueba Gratuita (7 días)")
+
+# Panel exclusivo de Administrador para descargar los correos registrados
+if st.session_state["rol"] == "admin":
+    csv_leads = PROJECT_ROOT / "data" / "usuarios_registrados.csv"
+    if csv_leads.exists():
+        st.sidebar.download_button(
+            "📥 Descargar Correos Registrados (.csv)",
+            csv_leads.read_text(encoding="utf-8"),
+            file_name="usuarios_edge_validator.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+
+if st.sidebar.button("🚪 Cerrar Sesión", use_container_width=True):
+    st.session_state["rol"] = None
+    st.session_state["user_email"] = ""
+    st.session_state["user_name"] = ""
+    try:
+        if hasattr(st, "logout") and hasattr(st, "user") and getattr(st.user, "is_logged_in", False):
+            st.logout()
+    except Exception:
+        pass
+    st.rerun()
+
+st.sidebar.markdown("---")
+st.sidebar.title("🧪 Configuración de Auditoría")
+
+asset_class_selection = st.sidebar.selectbox(
+    "Clase de Activo",
+    [
+        "Criptomonedas",
+        "Índices Bursátiles",
+        "Acciones / ETFs",
+        "Materias Primas (Commodities)",
+        "Divisas (Forex)",
+    ],
+    index=0,
+    help="Selecciona la clase de activo institucional."
+)
+
+timeframe = st.sidebar.selectbox(
+    "Temporalidad",
+    ["1D", "4H", "1H"],
+    index=0,
+    help="Frecuencia de las velas (UTC). Criptomonedas 24/7 usa 365 días/año; el resto 252."
+)
+
+ticker_options = [
+    "BTC-USD (Bitcoin)",
+    "ETH-USD (Ethereum)",
+    "SOL-USD (Solana)",
+    "^NDX (NAS100 / Nasdaq 100)",
+    "^GSPC (SPX500 / S&P 500)",
+    "^DJI (US30 / Dow Jones)",
+    "QQQ (Invesco QQQ Trust)",
+    "SPY (SPDR S&P 500 ETF)",
+    "NVDA (NVIDIA Corp.)",
+    "AAPL (Apple Inc.)",
+    "GC=F (Oro / XAUUSD)",
+    "CL=F (Petróleo WTI)",
+    "EURUSD=X (EUR/USD Forex)",
+    "✍️ Otro (Escribir ticker manual)",
+]
+
+selected_ticker_option = st.sidebar.selectbox(
+    "Símbolo / Ticker",
+    ticker_options,
+    index=0 if asset_class_selection == "Criptomonedas" else 7,
+    help="Selecciona un activo conocido o elige 'Otro' para introducir un ticker manual."
+)
+
+def translate_ticker_alias(raw_symbol: str) -> str:
+    if not raw_symbol:
+        return "SPY"
+    cleaned = raw_symbol.strip().upper()
+    alias_map = {
+        "NAS100": "^NDX",
+        "NASDAQ": "^NDX",
+        "SPX500": "^GSPC",
+        "SPX": "^GSPC",
+        "S&P500": "^GSPC",
+        "US30": "^DJI",
+        "DOW": "^DJI",
+        "XAUUSD": "GC=F",
+        "GOLD": "GC=F",
+        "ORO": "GC=F",
+        "WTI": "CL=F",
+        "PETROLEO": "CL=F",
+        "OIL": "CL=F",
+        "BRENT": "BZ=F",
+        "BTC": "BTC-USD",
+        "ETH": "ETH-USD",
+        "SOL": "SOL-USD",
+    }
+    return alias_map.get(cleaned, raw_symbol.strip())
+
+if "Otro" in selected_ticker_option:
+    raw_symbol_input = st.sidebar.text_input("Escribe el Símbolo / Ticker manual", value="SPY", help="Ej. AAPL, EURUSD=X, NAS100, XAUUSD, BTC-USD")
+    symbol = translate_ticker_alias(raw_symbol_input)
+else:
+    part = selected_ticker_option.split("(")[0].strip()
+    symbol = translate_ticker_alias(part)
+
+# Mapeo de clase de activo para data_engine
+if asset_class_selection == "Criptomonedas":
+    asset_class = "Crypto"
+elif asset_class_selection == "Materias Primas (Commodities)":
+    if "/" in symbol or "VS" in symbol.upper():
+        asset_class = "Commodities / Spread"
+    else:
+        asset_class = "Equities"
+else:
+    asset_class = "Equities"
+
+is_years_cfg = st.sidebar.slider("Tramo In-Sample (mín. 3 años)", 3.0, 8.0, 3.5, 0.5)
+oos_years_cfg = st.sidebar.slider("Bóveda Out-of-Sample Sellada (mín. 2 años)", 2.0, 5.0, 2.0, 0.5)
+years = round(is_years_cfg + oos_years_cfg, 1)
+min_years = st.sidebar.slider("Mínimo años totales requeridos", 5.0, 8.0, 5.0, 0.5)
+strict_min = st.sidebar.checkbox("Exigir mínimo estricto (IS >= 3a + OOS >= 2a)", value=True)
 
 st.sidebar.markdown("---")
 st.sidebar.subheader("📊 Deflated Sharpe Ratio")
