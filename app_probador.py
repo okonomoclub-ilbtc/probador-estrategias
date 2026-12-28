@@ -778,7 +778,7 @@ with tab1:
         * **1. 🧪 Configuración de Auditoría (Mercado y Temporalidad):**
           * **Clase de Activo y Símbolo:** Elige el mercado (*Criptomonedas, Índices, Acciones, Forex*) y el activo que operas (ej. `BTC-USD`, `EURUSD=X`, `QQQ`).
           * **Temporalidad:** Usa **`1D` (Diario)** o **`1H` / `4H`** para análisis directo desde internet. *Nota importante:* Si operas en **5 minutos (`5m`) o 1 minuto (`1m`)**, los servidores gratuitos limitan el historial intradía; en ese caso, exporta tu archivo desde TradingView o MetaTrader 5 y súbelo en la segunda pestaña (**`📂 Auditar CSV Externo`**).
-          * **Historial y Mínimo de años:** Déjalos en sus valores por defecto (`5.50` y `5.00`) para asegurar que haya suficientes ciclos de mercado.
+          * **Tramo In-Sample (`>= 3 años`) y Bóveda OOS Sellada (`>= 2 años`):** Tú eliges cuánto historial usar respetando siempre esos mínimos de seguridad (por defecto `3.5` años para entrenar/ajustar y `2.0` años sellados en bóveda ciega).
 
         * **2. 📊 Deflated Sharpe Ratio (Qué dejar intacto):**
           * **Nº de ensayos (`N`):** Si es la **primera vez** que pruebas esta idea, cámbialo a **`1`** (o déjalo en `5`). Solo súbelo a `20` o `50` si ya estuviste probando muchas variantes antes.
@@ -814,8 +814,10 @@ with tab1:
            - Utiliza el **Diagnóstico de Rescate y Re-Testeo** para aplicar ajustes guiados anti-overfitting y re-evaluar con penalización de ensayos.
            - Si la estrategia supera los filtros (🟢 o 🟡), genera y descarga la **Ficha Técnica Operativa (.md)** y el **Código Pine Script v5 (.pine)** para TradingView.
 
-        0. **🔭 Paso Previo Recomendado — Radiografía Estadística del Activo (AED In-Sample):**
-           - Antes de optimizar reglas, revisa la **Radiografía Previa del Activo (70% In-Sample)**: mide la autocorrelación diaria, el retorno tras cierres extremos (**IBS**) y **RSI(2)** para saber si el mercado favorece **reversión a la media** o **continuación de tendencia**, manteniendo sellado el **30% Out-of-Sample** en la bóveda.
+        0. **🧭 Protocolo Anti-Overfitting en 3 Intentos + Radiografía Neutral del Activo (AED In-Sample):**
+           - **Intento 1 (Sin Fricción):** Escribe tu regla y ejecútala directamente sobre el tramo *In-Sample* (`>= 3 años`), mientras la **Bóveda OOS (`>= 2 años`)** permanece sellada con firma SHA-256.
+           - **Si el Intento 1 Falla (Intentos 2 y 3):** Abre el desplegable **Radiografía Neutral del Activo (AED In-Sample)**. Mide la física pura del precio (*Hurst*, autocorrelación a 1, 5 y 20 barras, volatilidad) sin sesgar con indicadores previos y te entrega un **Catálogo Acotado de Hipótesis Plausibles** para reescribir tus reglas en *In-Sample*.
+           - **Límite de 3 Intentos:** Tienes hasta **3 intentos** en *In-Sample* para validar una mejora real; si tras 3 intentos no aprueba los filtros forenses, el sistema te recomienda cambiar de línea de estrategia o de activo para evitar minería de datos (*data snooping*).
 
         5. **📂 Cómo Usar la Auditoría de CSV Externo y Leer la Métrica BEST:**
            - **Qué puedes esperar:** Sube 1 o varios CSVs (hasta 200 MB, tanto de operaciones cerradas de TradingView/MT5 como de velas OHLCV con reglas escritas) y pulsa el botón manual de inicio.
