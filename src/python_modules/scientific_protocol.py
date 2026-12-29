@@ -1,17 +1,77 @@
 ﻿"""
 scientific_protocol.py - Protocolo Cientifico Pre-Produccion para Edge-Validator
-Incluye:
-1. Particion Configurable de Boveda OOS Sellada (IS >= 3 anos, OOS >= 2 anos, SHA-256)
-2. AED Neutral (Fisica del Precio: Hurst, Autocorrelacion multi-horizonte, Volatilidad y Asimetria)
-3. Catalogo Acotado de Familias Plausibles (Sin mineria ciega)
-4. Chequeo Recursivo Anti Look-Ahead
-5. Meseta de Robustez Parametrica y Generador MQL5 (.mq5 y .set)
+Base de conocimiento propia respaldada por literatura academica revisada por pares.
 """
 from __future__ import annotations
 import hashlib
 from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
+
+BASE_CONOCIMIENTO_ACADEMICO = {
+    "Criptomonedas": {
+        "mecanismo": "Momentum de Serie Temporal y Flujos de Adopción",
+        "referencia": "Liu & Tsyvinski (2021), Review of Financial Studies — 'Risks and Returns of Cryptocurrency'",
+        "hipotesis_economica": "Capturar impulsos direccionales persistentes impulsados por ciclos de liquidez y atención del mercado, evitando exposición durante fases de contracción.",
+        "fundamento": "La evidencia empírica en criptoactivos demuestra autocorrelación positiva en horizontes semanales y ausencia de reversión fiable en caídas sin soporte estructural.",
+        "persistencia": "La alta volatilidad y los retrocesos profundos expulsan a operadores sin reglas objetivas de apagado, preservando la prima para quienes mantienen disciplina de régimen.",
+        "condicion_apagado": "Suspender entradas largas cuando el activo líder (BTC) o el propio activo pierde su media estructural de tendencia (ej. SMA 50/100) o cuando la fricción supera el umbral BEST.",
+        "guia_modelado": "Prioriza reglas de seguimiento de tendencia o ruptura limpia confirmada por estructura macro, acompañadas de salidas dinámicas por pérdida de soporte (evita comprar caídas sin filtro de tendencia)."
+    },
+    "Índices Bursátiles": {
+        "mecanismo": "Reversión a la Media por Provisión de Liquidez y Sesgo Estructural",
+        "referencia": "Lo & MacKinlay (1990), Review of Financial Studies; Lehmann (1990), Quarterly Journal of Economics",
+        "hipotesis_economica": "Proveer liquidez en retrocesos agudos de corto plazo dentro de una tendencia alcista primaria, capturando el rebote tras ventas forzadas.",
+        "fundamento": "Las liquidaciones por pánico y rebalanceos de cierre generan sobrerreacciones transitorias que tienden a normalizarse en las sesiones siguientes.",
+        "persistencia": "Comprar exactamente en jornadas de caída brusca y titulares negativos resulta psicológicamente incómodo, lo que limita la saturación de la estrategia.",
+        "condicion_apagado": "Desactivar compras de retroceso si el índice pierde su estructura alcista de largo plazo (ej. SMA 200) o si la volatilidad entra en régimen de crisis sistémica.",
+        "guia_modelado": "Combina un filtro lento de tendencia alcista (ej. precio > SMA 200) con entradas tras retrocesos agudos de corto plazo y salida rápida al recuperar la media."
+    },
+    "Acciones / ETFs": {
+        "mecanismo": "Reversión por Sobrerreacción Corta y Momentum Intermedio",
+        "referencia": "Lo & MacKinlay (1990), Review of Financial Studies; Jegadeesh & Titman (1993), Journal of Finance",
+        "hipotesis_economica": "Explotar tanto la corrección de excesos de corto plazo en activos líquidos como la continuidad de tendencias intermedias respaldadas por flujos institucionales.",
+        "fundamento": "Los institucionales ejecutan órdenes grandes de forma escalonada (generando momentum intermedio) mientras los pánicos puntuales crean desequilibrios de liquidez a 1–5 días.",
+        "persistencia": "Exige tolerar baja tasa de acierto en rupturas o comprar en momentos de debilidad aparente en reversión, además de respetar costes de ejecución.",
+        "condicion_apagado": "Detener la operativa ante cambios estructurales de volatilidad, aumento de spreads o ruptura del soporte macro del sector.",
+        "guia_modelado": "Si el Hurst del activo es > 0.54, modela continuidad/ruptura a favor de tendencia; si es < 0.46, modela retrocesos cortos sobre tendencia alcista mayor."
+    },
+    "Commodities": {
+        "mecanismo": "Momentum de Serie Temporal y Cobertura Comercial",
+        "referencia": "Moskowitz, Ooi & Pedersen (2012), Journal of Financial Economics — 'Time Series Momentum'",
+        "hipotesis_economica": "Capturar tendencias macroeconómicas sostenidas derivadas de ciclos de oferta/demanda física y coberturas graduales de productores.",
+        "fundamento": "Los participantes comerciales cubren inventarios progresivamente y los choques de oferta tardan meses en absorberse, generando persistencia direccional.",
+        "persistencia": "Requiere soportar múltiples operaciones pequeñas perdedoras en rangos laterales hasta capturar un movimiento tendencial largo.",
+        "condicion_apagado": "Reducir o pausar exposición cuando el rango del activo se comprime por debajo de su volatilidad histórica media o falla la ruptura de canal.",
+        "guia_modelado": "Modela rupturas de canal o cruces estructurales de medio plazo con stops amplios basados en volatilidad (ATR) y sin objetivos de ganancia fijos prematuros."
+    },
+    "Forex": {
+        "mecanismo": "Flujos Macroeconómicos, Diferencial de Tasas (Carry) y Tendencia Direccional",
+        "referencia": "Koijen, Moskowitz, Pedersen & Vrugt (2018), Journal of Financial Economics; Menkhoff et al. (2012)",
+        "hipotesis_economica": "Alinearse con flujos institucionales de divisas impulsados por divergencias de política monetaria y tendencias de medio plazo.",
+        "fundamento": "Los bancos centrales ajustan tasas en ciclos prolongados, generando movimientos persistentes en cruces mayores cuando se filtran los rangos intradía.",
+        "persistencia": "El ruido diario y el riesgo de giros bruscos ante noticias macroeconómicas expulsan a operadores sobreapalancados sin control de drawdown.",
+        "condicion_apagado": "Pausar señales en períodos de rango estrecho (Hurst ~ 0.50) o cuando el spread del bróker supere la tolerancia BEST calculada.",
+        "guia_modelado": "Prioriza temporalidades diarias o de 4H con filtros de tendencia estructural y control estricto de costes de spread/swap."
+    }
+}
+
+def obtener_ficha_fundamento(asset_class: str, hurst_val: float = 0.50) -> dict:
+    clave = "Acciones / ETFs"
+    ac_low = str(asset_class).lower()
+    if "cripto" in ac_low:
+        clave = "Criptomonedas"
+    elif "indice" in ac_low or "índice" in ac_low:
+        clave = "Índices Bursátiles"
+    elif "commodit" in ac_low or "oro" in ac_low or "futuro" in ac_low:
+        clave = "Commodities"
+    elif "forex" in ac_low or "divisa" in ac_low:
+        clave = "Forex"
+
+    base = BASE_CONOCIMIENTO_ACADEMICO[clave].copy()
+    base["clase_detectada"] = clave
+    base["hurst_observado"] = round(float(hurst_val), 3)
+    return base
 
 def _normalizar_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
     cols = {c.lower().strip(): c for c in df.columns}
@@ -69,8 +129,7 @@ def particionar_boveda_oos(df: pd.DataFrame, ratio_is: float = 0.70, oos_years: 
         "hash_oos": hash_oos,
     }
 
-def ejecutar_aed_insample(df_is: pd.DataFrame) -> dict:
-    """AED 100% neutral basado en la fisica del precio (sin imponer indicadores previos)."""
+def ejecutar_aed_insample(df_is: pd.DataFrame, asset_class: str = "Acciones / ETFs") -> dict:
     clean = _normalizar_ohlcv(df_is)
     c = clean["close"]
     r = c.pct_change().dropna()
@@ -81,43 +140,16 @@ def ejecutar_aed_insample(df_is: pd.DataFrame) -> dict:
     ac_5 = float(r.autocorr(5)) if not np.isnan(r.autocorr(5)) else 0.0
     ac_20 = float(r.autocorr(20)) if not np.isnan(r.autocorr(20)) else 0.0
     hurst = _calcular_hurst_rs(c)
-    skew = float(r.skew()) if not np.isnan(r.skew()) else 0.0
     vol_anual = float(r.std() * np.sqrt(252) * 100.0)
+    ficha_acad = obtener_ficha_fundamento(asset_class, hurst)
 
-    # Diagnostico neutral de fisica del mercado + Catalogo Acotado de Hipotesis Plausibles
     if hurst > 0.54 or ac_5 > 0.04 or ac_20 > 0.04:
-        regimen_txt = "PERSISTENCIA / TENDENCIA (El activo tiende a sostener impulsos direccionales)"
-        diagnostico = (
-            "📈 **Dinámica de Continuación / Momentum:** La serie muestra persistencia estructural "
-            f"(Hurst = `{hurst:.3f}`, autocorr 5d = `{ac_5:.3f}`). Las estrategias de reversión contra tendencia "
-            "suelen sufrir en este activo."
-        )
-        hipotesis_plausibles = [
-            "**Hipótesis A (Ruptura de Rango con Filtro Macro):** Entrar únicamente a favor de la tendencia de fondo (ej. precio > media de 50/100 barras) cuando rompe máximos de N sesiones, usando salida dinámica por pérdida de soporte.",
-            "**Hipótesis B (Momentum Ajustado por Volatilidad):** Exigir expansión de rango (ATR) sobre el promedio antes de entrar en ruptura, evitando mercados laterales de bajo volumen.",
-        ]
+        dinamica_observada = f"📈 **Persistencia Direccional Detectada (Hurst = `{hurst:.3f}` | Autocorr 5d = `{ac_5:.3f}`):** El activo sostiene impulsos en el tramo In-Sample."
     elif hurst < 0.46 or ac_1 < -0.05:
-        regimen_txt = "ANTIPERSISTENCIA / REVERSIÓN (El activo tiende a corregir excesos de corto plazo)"
-        diagnostico = (
-            "🔄 **Dinámica de Reversión a la Media:** La serie muestra corrección tras movimientos extremos "
-            f"(Hurst = `{hurst:.3f}`, autocorr 1d = `{ac_1:.3f}`). Las rupturas tardías suelen quedar atrapadas en falsos quiebres."
-        )
-        hipotesis_plausibles = [
-            "**Hipótesis A (Retroceso Dentro de Tendencia Mayor):** Exigir estructura alcista de fondo (ej. precio > SMA 100/200) y comprar únicamente tras retrocesos agudos de corto plazo, saliendo al recuperar la media rápida.",
-            "**Hipótesis B (Desviación Estadística Acotada):** Operar retornos hacia el equilibrio cuando el precio se aleja más de 1.5–2 desviaciones de su media rodante, siempre con límite de pérdida máximo.",
-        ]
+        dinamica_observada = f"🔄 **Antipersistencia / Reversión Detectada (Hurst = `{hurst:.3f}` | Autocorr 1d = `{ac_1:.3f}`):** El activo tiende a corregir excesos de corto plazo."
     else:
-        regimen_txt = "EQUILIBRIO / RUIDO ESTOCÁSTICO (Sin sesgo direccional incondicional)"
-        diagnostico = (
-            "⚖️ **Dinámica de Ruido / Régimen Mixto:** El activo alterna fases de rango y tendencia sin sesgo fijo "
-            f"(Hurst = `{hurst:.3f}`). Exige filtros estrictos de régimen antes de activar entradas."
-        )
-        hipotesis_plausibles = [
-            "**Hipótesis A (Filtro de Régimen Dual):** Combinar un filtro lento de estructura (ej. tendencia macro) con entradas solo en compresión de volatilidad.",
-            "**Hipótesis B (Evaluar Cambio de Temporalidad o Activo):** Si tras 3 intentos en In-Sample no aparece ventaja clara tras costos, este activo no ofrece ineficiencia explotable en este marco temporal.",
-        ]
+        dinamica_observada = f"⚖️ **Régimen Mixto / Ruido Corto (Hurst = `{hurst:.3f}`):** Requiere filtros estructurales de régimen antes de activar entradas."
 
-    # Tablas exploratorias neutrales de retorno por horizonte (1d, 3d, 5d)
     tabla_horizontes = pd.DataFrame({
         "Horizonte": ["1 Barra", "3 Barras", "5 Barras", "10 Barras"],
         "Retorno Medio (%)": [
@@ -147,12 +179,10 @@ def ejecutar_aed_insample(df_is: pd.DataFrame) -> dict:
         "autocorr_1": round(ac_1, 4),
         "autocorr_5": round(ac_5, 4),
         "autocorr_20": round(ac_20, 4),
-        "asimetria": round(skew, 3),
         "dias_alcistas_pct": round(float((r > 0).mean() * 100.0), 1),
         "volatilidad_anual_pct": round(vol_anual, 2),
-        "regimen_txt": regimen_txt,
-        "diagnostico": diagnostico,
-        "hipotesis_plausibles": hipotesis_plausibles,
+        "dinamica_observada": dinamica_observada,
+        "ficha_academica": ficha_acad,
         "tabla_horizontes": tabla_horizontes,
     }
 
