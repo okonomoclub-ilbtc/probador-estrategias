@@ -294,7 +294,7 @@ if st.session_state["rol"] == "admin":
             use_container_width=True
         )
 
-if st.sidebar.button("🚪 Cerrar Sesión", use_container_width=True):
+if st.sidebar.button("🚪 Cerrar Sesión", use_container_width=True, key="btn_cerrar_sesion_auto_1"):
     st.session_state["rol"] = None
     st.session_state["user_email"] = ""
     st.session_state["user_name"] = ""
@@ -1234,7 +1234,7 @@ if st.session_state["rol"] == "admin":
             use_container_width=True
         )
 
-if st.sidebar.button("🚪 Cerrar Sesión", use_container_width=True):
+if st.sidebar.button("🚪 Cerrar Sesión", use_container_width=True, key="btn_cerrar_sesion_auto_2"):
     st.session_state["rol"] = None
     st.session_state["user_email"] = ""
     st.session_state["user_name"] = ""
@@ -1481,7 +1481,7 @@ else:
     custom_slip = None
     custom_comm = None
 
-run_audit = st.sidebar.button("🚀 EJECUTAR AUDITORÍA INSTITUCIONAL", type="primary", use_container_width=True)
+run_audit = st.sidebar.button("🚀 EJECUTAR AUDITORÍA INSTITUCIONAL", type="primary", use_container_width=True, key="sb_btn_4811002339125472966_2")
 
 STRATEGY_MAP = {
     "Macro Trend Momentum": macro_trend_momentum,
@@ -2158,7 +2158,7 @@ if st.session_state["rol"] == "admin":
             use_container_width=True
         )
 
-if st.sidebar.button("🚪 Cerrar Sesión", use_container_width=True):
+if st.sidebar.button("🚪 Cerrar Sesión", use_container_width=True, key="btn_cerrar_sesion_auto_3"):
     st.session_state["rol"] = None
     st.session_state["user_email"] = ""
     st.session_state["user_name"] = ""
@@ -2405,7 +2405,7 @@ else:
     custom_slip = None
     custom_comm = None
 
-run_audit = st.sidebar.button("🚀 EJECUTAR AUDITORÍA INSTITUCIONAL", type="primary", use_container_width=True)
+run_audit = st.sidebar.button("🚀 EJECUTAR AUDITORÍA INSTITUCIONAL", type="primary", use_container_width=True, key="sb_btn_4811002339125472966_3")
 
 STRATEGY_MAP = {
     "Macro Trend Momentum": macro_trend_momentum,
