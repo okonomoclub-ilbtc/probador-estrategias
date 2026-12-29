@@ -458,13 +458,13 @@ with st.sidebar.container():
         strategy_kwargs["sma_exit_period"] = st.sidebar.number_input("SMA Salida", 2, 20, 5, 1, key="connors_sma_exit")
     elif strategy_name == "Personalizada (Escribir regla)":
         custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia Custom", value="Mi Estrategia Custom", key="custom_name_input")
-        custom_rule_text = st.sidebar.text_area("Regla en Lenguaje Natural", value="Comprar cuando RSI(14) < 30 y Cerrar cuando Precio > SMA(10)", key="custom_rule_input")
+        custom_rule_text = st.sidebar.text_area("Regla en Lenguaje Natural", value="Close > SMA(50)", key="custom_rule_input")
         strategy_kwargs["rule_text"] = custom_rule_text
         strategy_kwargs["custom_name"] = custom_strategy_name
-        strategy_kwargs["rsi_thresh"] = st.sidebar.number_input("RSI Threshold Custom (0 = Desactivado)", min_value=0.0, max_value=50.0, value=30.0, step=1.0, key="custom_rsi_thresh")
+        strategy_kwargs["rsi_thresh"] = st.sidebar.number_input("RSI Threshold Custom (0 = Desactivado)", min_value=0.0, max_value=50.0, value=0.0, step=1.0, key="custom_rsi_thresh")
         strategy_kwargs["rsi_period"] = st.sidebar.number_input("RSI Period Custom (0 = Desactivado)", min_value=0, max_value=30, value=14, step=1, key="custom_rsi_period")
-        strategy_kwargs["sma_trend"] = st.sidebar.number_input("SMA Tendencia Custom (0 = Desactivado)", min_value=0, max_value=300, value=200, step=1, key="custom_sma_trend")
-        strategy_kwargs["sma_exit"] = st.sidebar.number_input("SMA Salida Custom (0 = Desactivado)", min_value=0, max_value=50, value=10, step=1, key="custom_sma_exit")
+        strategy_kwargs["sma_trend"] = st.sidebar.number_input("SMA Tendencia Custom (0 = Desactivado)", min_value=0, max_value=300, value=0, step=1, key="custom_sma_trend")
+        strategy_kwargs["sma_exit"] = st.sidebar.number_input("SMA Salida Custom (0 = Desactivado)", min_value=0, max_value=50, value=0, step=1, key="custom_sma_exit")
     else:
         custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia", value="Random Walk Control", key="random_name_input")
         st.sidebar.markdown("**Parámetros Control Nulo**")
@@ -1398,13 +1398,13 @@ with st.sidebar.container():
         strategy_kwargs["sma_exit_period"] = st.sidebar.number_input("SMA Salida", 2, 20, 5, 1, key="connors_sma_exit")
     elif strategy_name == "Personalizada (Escribir regla)":
         custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia Custom", value="Mi Estrategia Custom", key="custom_name_input")
-        custom_rule_text = st.sidebar.text_area("Regla en Lenguaje Natural", value="Comprar cuando RSI(14) < 30 y Cerrar cuando Precio > SMA(10)", key="custom_rule_input")
+        custom_rule_text = st.sidebar.text_area("Regla en Lenguaje Natural", value="Close > SMA(50)", key="custom_rule_input")
         strategy_kwargs["rule_text"] = custom_rule_text
         strategy_kwargs["custom_name"] = custom_strategy_name
-        strategy_kwargs["rsi_thresh"] = st.sidebar.number_input("RSI Threshold Custom (0 = Desactivado)", min_value=0.0, max_value=50.0, value=30.0, step=1.0, key="custom_rsi_thresh")
+        strategy_kwargs["rsi_thresh"] = st.sidebar.number_input("RSI Threshold Custom (0 = Desactivado)", min_value=0.0, max_value=50.0, value=0.0, step=1.0, key="custom_rsi_thresh")
         strategy_kwargs["rsi_period"] = st.sidebar.number_input("RSI Period Custom (0 = Desactivado)", min_value=0, max_value=30, value=14, step=1, key="custom_rsi_period")
-        strategy_kwargs["sma_trend"] = st.sidebar.number_input("SMA Tendencia Custom (0 = Desactivado)", min_value=0, max_value=300, value=200, step=1, key="custom_sma_trend")
-        strategy_kwargs["sma_exit"] = st.sidebar.number_input("SMA Salida Custom (0 = Desactivado)", min_value=0, max_value=50, value=10, step=1, key="custom_sma_exit")
+        strategy_kwargs["sma_trend"] = st.sidebar.number_input("SMA Tendencia Custom (0 = Desactivado)", min_value=0, max_value=300, value=0, step=1, key="custom_sma_trend")
+        strategy_kwargs["sma_exit"] = st.sidebar.number_input("SMA Salida Custom (0 = Desactivado)", min_value=0, max_value=50, value=0, step=1, key="custom_sma_exit")
     else:
         custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia", value="Random Walk Control", key="random_name_input")
         st.sidebar.markdown("**Parámetros Control Nulo**")
@@ -2322,13 +2322,13 @@ with st.sidebar.container():
         strategy_kwargs["sma_exit_period"] = st.sidebar.number_input("SMA Salida", 2, 20, 5, 1, key="connors_sma_exit")
     elif strategy_name == "Personalizada (Escribir regla)":
         custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia Custom", value="Mi Estrategia Custom", key="custom_name_input")
-        custom_rule_text = st.sidebar.text_area("Regla en Lenguaje Natural", value="Comprar cuando RSI(14) < 30 y Cerrar cuando Precio > SMA(10)", key="custom_rule_input")
+        custom_rule_text = st.sidebar.text_area("Regla en Lenguaje Natural", value="Close > SMA(50)", key="custom_rule_input")
         strategy_kwargs["rule_text"] = custom_rule_text
         strategy_kwargs["custom_name"] = custom_strategy_name
-        strategy_kwargs["rsi_thresh"] = st.sidebar.number_input("RSI Threshold Custom (0 = Desactivado)", min_value=0.0, max_value=50.0, value=30.0, step=1.0, key="custom_rsi_thresh")
+        strategy_kwargs["rsi_thresh"] = st.sidebar.number_input("RSI Threshold Custom (0 = Desactivado)", min_value=0.0, max_value=50.0, value=0.0, step=1.0, key="custom_rsi_thresh")
         strategy_kwargs["rsi_period"] = st.sidebar.number_input("RSI Period Custom (0 = Desactivado)", min_value=0, max_value=30, value=14, step=1, key="custom_rsi_period")
-        strategy_kwargs["sma_trend"] = st.sidebar.number_input("SMA Tendencia Custom (0 = Desactivado)", min_value=0, max_value=300, value=200, step=1, key="custom_sma_trend")
-        strategy_kwargs["sma_exit"] = st.sidebar.number_input("SMA Salida Custom (0 = Desactivado)", min_value=0, max_value=50, value=10, step=1, key="custom_sma_exit")
+        strategy_kwargs["sma_trend"] = st.sidebar.number_input("SMA Tendencia Custom (0 = Desactivado)", min_value=0, max_value=300, value=0, step=1, key="custom_sma_trend")
+        strategy_kwargs["sma_exit"] = st.sidebar.number_input("SMA Salida Custom (0 = Desactivado)", min_value=0, max_value=50, value=0, step=1, key="custom_sma_exit")
     else:
         custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia", value="Random Walk Control", key="random_name_input")
         st.sidebar.markdown("**Parámetros Control Nulo**")
@@ -2794,6 +2794,18 @@ with tab1:
                         robust_param1=robust_param1,
                         robust_param2=robust_param2,
                     )
+                except ValueError as ve:
+                    st.error(
+                        f"⚠️ **Regla o datos inválidos:** {ve}\n\n"
+                        "**Ejemplos de sintaxis soportada en Estrategia Personalizada:**\n"
+                        "- **Calendario:** `fin de mes`, `inicio de mes`, `lunes`, `viernes` *(requiere DatetimeIndex)*\n"
+                        "- **Acción del precio y velas:** `cierre > apertura`, `inside bar`, `outside bar`, `ibs < 0.25`, `orb`\n"
+                        "- **Rupturas y rachas:** `ruptura de 20`, `donchian(20)`, `barrido 20`, `3 dias rojos`, `racha bajista 3`\n"
+                        "- **Retornos y volatilidad:** `momentum(10) > 2%`, `zscore(20) < -2`, `squeeze`, `expansion atr`, `fade gap`\n"
+                        "- **Indicadores explícitos:** `close > sma(50)`, `cierre > ema(20)`, `sma(20) > sma(50)`, `rsi(14) < 30`\n"
+                        "- **Salida opcional por tiempo:** añade `salir en 3 barras` o `mantener 5 dias`"
+                    )
+                    st.stop()
                 except Exception as e:
                     tb_str = traceback.format_exc()
                     st.error(f"❌ Error en auditoría: {e}\n```python\n{tb_str}\n```")

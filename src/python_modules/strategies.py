@@ -44,6 +44,11 @@ def _validate_ohlcv_columns(df: pd.DataFrame) -> pd.DataFrame:
     if missing:
         raise ValueError(f"Faltan columnas OHLCV obligatorias: {sorted(missing)}")
 
+    if not normalized.index.is_monotonic_increasing:
+        normalized = normalized.sort_index()
+    if normalized.index.has_duplicates:
+        raise ValueError("El índice contiene timestamps duplicados.")
+
     return normalized.copy()
 
 
@@ -710,6 +715,12 @@ def custom_rule_strategy(
     es_regla_puntual_1barra = False
     hold_bars = 0
 
+    def _safe_pos_int(raw_val: str, label: str) -> int:
+        val = int(raw_val)
+        if val < 1:
+            raise ValueError(f"El periodo para '{label}' debe ser >= 1 (recibido: {val}).")
+        return val
+
     # --- DOMINIO 5: CALENDARIO Y ESTACIONALIDAD (Sin Look-Ahead) ---
     dias_map = {
         "lunes": 0, "monday": 0,
@@ -720,13 +731,18 @@ def custom_rule_strategy(
         "sabado": 5, "sábado": 5, "saturday": 5,
         "domingo": 6, "sunday": 6,
     }
+    pide_calendario = (
+        any(re.search(rf"\b{nombre}\b", rule_lower) for nombre in dias_map)
+        or any(k in rule_lower for k in ["fin de mes", "final de mes", "end of month", "cierre de mes", "turn of the month"])
+        or any(k in rule_lower for k in ["inicio de mes", "principio de mes", "start of month", "primeros dias del mes"])
+    )
     if isinstance(data.index, pd.DatetimeIndex):
         dias_detectados = [num for nombre, num in dias_map.items() if re.search(rf"\b{nombre}\b", rule_lower)]
         if dias_detectados:
             long_conditions.append(pd.Series(data.index.dayofweek.isin(dias_detectados), index=data.index))
             es_regla_puntual_1barra = True
 
-        # Turn-of-the-Month (TOM): ultimos 3 dias del mes calendario (usando calendario puro sin mirar filas futuras)
+        # Turn-of-the-Month (TOM): ultimos dias del mes calendario (calendario puro sin mirar filas futuras)
         if any(k in rule_lower for k in ["fin de mes", "final de mes", "end of month", "cierre de mes", "turn of the month"]):
             days_in_m = data.index.days_in_month
             cond_eom = pd.Series(data.index.day >= (days_in_m - 3), index=data.index)
@@ -737,9 +753,13 @@ def custom_rule_strategy(
             cond_bom = pd.Series(data.index.day <= 3, index=data.index)
             long_conditions.append(cond_bom)
             es_regla_puntual_1barra = True
+    elif pide_calendario:
+        raise ValueError(
+            f"La regla de calendario {rule_text!r} requiere un DatetimeIndex en el DataFrame."
+        )
 
     # --- DOMINIO 3 Y 6: ACCION DEL PRECIO PURA, VELAS, RANGOS Y GAPS ---
-    if any(k in rule_lower for k in ["cierre > apertura", "close > open", "vela alcista", "intraday"]):
+    if any(k in rule_lower for k in ["cierre > apertura", "close > open", "vela alcista"]):
         long_conditions.append(close > open_p)
 
     if any(k in rule_lower for k in ["cierre > cierre anterior", "close > close[1]", "continuidad del impulso", "impulso alcista"]):
@@ -754,133 +774,195 @@ def custom_rule_strategy(
         is_outside = (high > high.shift(1)) & (low < low.shift(1)) & (close > open_p)
         long_conditions.append(is_outside)
 
-    # Opening Range Breakout (ORB) / Primera hora
+    # Opening Range Breakout (ORB) / Primera hora (sin filtro IBS oculto)
     if any(k in rule_lower for k in ["primera hora", "opening range", "rango inicial", "orb"]):
-        rango_s = (high - low).replace(0, np.nan)
-        ibs_s = ((close - low) / rango_s).fillna(0.5)
-        long_conditions.append((close > high.shift(1)) & (ibs_s > 0.65))
+        long_conditions.append(close > high.shift(1))
         es_regla_puntual_1barra = True
 
     # Internal Bar Strength (IBS)
-    ibs_match = re.search(r'ibs\s*(<|>|<=|>=)\s*([\d\.]+)', rule_lower)
+    ibs_match = re.search(r'\bibs\s*(<=|>=|<|>)\s*(\d+(?:\.\d+)?)', rule_lower)
     if ibs_match:
         op_i, val_i = ibs_match.group(1), float(ibs_match.group(2))
         rango_s = (high - low).replace(0, np.nan)
-        ibs_s = ((close - low) / rango_s).fillna(0.5)
-        long_conditions.append((ibs_s < val_i) if "<" in op_i else (ibs_s > val_i))
+        ibs_s = (close - low) / rango_s
+        if op_i == "<":
+            long_conditions.append((ibs_s < val_i).fillna(False))
+        elif op_i == "<=":
+            long_conditions.append((ibs_s <= val_i).fillna(False))
+        elif op_i == ">":
+            long_conditions.append((ibs_s > val_i).fillna(False))
+        else:
+            long_conditions.append((ibs_s >= val_i).fillna(False))
 
-    # Ruptura de Canales / Donchian / 52-Week High (Brock et al., 1992)
-    breakout_match = re.search(r'(?:max|highest|maximo|máximo|ruptura|donchian)\s*\(?\s*(\d+)\s*\)?', rule_lower)
+    # Ruptura de Canales / Donchian / 52-Week High (Brock et al., 1992; George & Hwang, 2004)
+    breakout_match = re.search(r'(?:max|highest|maximo|máximo|ruptura|donchian)\s*(?:de\s*)?\(?\s*(\d+)\s*\)?', rule_lower)
     if breakout_match:
-        n_days = int(breakout_match.group(1))
+        n_days = _safe_pos_int(breakout_match.group(1), "ruptura/donchian")
         rolling_max = high.shift(1).rolling(n_days, min_periods=n_days).max().copy()
-        long_conditions.append(close > rolling_max)
+        long_conditions.append((close > rolling_max).fillna(False))
 
-    # Falla de Ruptura / Barrido de Liquidez / Turtle Soup (Osler, 2005)
-    sweep_match = re.search(r'(?:trampa|sweep|barrido|turtle soup|falla ruptura)\s*\(?\s*(\d*)\s*\)?', rule_lower)
+    # Falla de Ruptura / Barrido de Liquidez / Turtle Soup
+    # Nota: Osler (2005, JIMF) documenta cascadas de stop-loss en FX (continuacion), no reversion Turtle Soup.
+    sweep_match = re.search(r'(?:trampa|sweep|barrido|turtle soup|falla ruptura)\s*(?:de\s*)?\(?\s*(\d*)\s*\)?', rule_lower)
     if sweep_match:
-        n_sw = int(sweep_match.group(1)) if sweep_match.group(1) else 20
+        n_sw = _safe_pos_int(sweep_match.group(1), "sweep/barrido") if sweep_match.group(1) else 20
         prev_min = low.shift(1).rolling(n_sw, min_periods=n_sw).min()
-        long_conditions.append((low < prev_min) & (close > prev_min))
+        long_conditions.append(((low < prev_min) & (close > prev_min)).fillna(False))
 
-    # Gaps de Apertura (Amihud & Mendelson, 1987; Chan, 2003)
-    gap_pct = (open_p / close.shift(1)) - 1.0
+    # Gaps de Apertura (microestructura apertura-cierre; Amihud & Mendelson, 1987 estudia ajuste parcial en subastas)
+    prev_close_safe = close.shift(1).replace(0.0, np.nan)
+    gap_pct = (open_p / prev_close_safe) - 1.0
     if any(k in rule_lower for k in ["fade gap", "reversion gap", "reversión gap", "gap bajista"]):
-        long_conditions.append((gap_pct < -0.005) & (gap_pct > -0.05))
+        long_conditions.append(((gap_pct < -0.005) & (gap_pct > -0.05)).fillna(False))
         es_regla_puntual_1barra = True
     elif any(k in rule_lower for k in ["gap alcista", "gap & go", "continuacion gap"]):
-        long_conditions.append(gap_pct > 0.005)
+        long_conditions.append((gap_pct > 0.005).fillna(False))
 
-    # Rachas consecutivas bajistas / alcistas (streak)
-    streak_down_match = re.search(r'(?:racha bajista|cierres bajistas|dias rojos|streak down)\s*\(?\s*(\d+)\s*\)?', rule_lower)
-    if streak_down_match:
-        k_st = int(streak_down_match.group(1))
+    # Rachas consecutivas bajistas (acepta "racha bajista 3" y "3 dias rojos")
+    streak_down_match = re.search(r'(?:racha bajista|cierres bajistas|dias rojos|días rojos|streak down)\s*\(?\s*(\d+)\s*\)?', rule_lower)
+    streak_down_prefix = re.search(r'\b(\d+)\s*(?:dias rojos|días rojos|cierres bajistas|velas rojas|velas bajistas)\b', rule_lower)
+    if streak_down_match or streak_down_prefix:
+        raw_k = streak_down_match.group(1) if streak_down_match else streak_down_prefix.group(1)
+        k_st = _safe_pos_int(raw_k, "racha bajista")
         is_red = (close < close.shift(1)).astype(int)
         red_sum = is_red.rolling(k_st, min_periods=k_st).sum()
-        long_conditions.append(red_sum == k_st)
+        long_conditions.append((red_sum == k_st).fillna(False))
 
     # --- DOMINIO 2 Y 4: RETORNOS, VOLATILIDAD Y ESTADISTICA ---
-    mom_n_match = re.search(r'(?:momentum|mom|retorno|return)\s*\(\s*(\d+)\s*\)\s*(>|<)\s*(-?[\d\.]+)\s*(%?)', rule_lower)
+    mom_n_match = re.search(r'(?:momentum|mom|retorno|return)\s*\(\s*(\d+)\s*\)\s*(<=|>=|<|>)\s*(-?\d+(?:\.\d+)?)\s*(%?)', rule_lower)
     if mom_n_match:
-        n_per = int(mom_n_match.group(1))
+        n_per = _safe_pos_int(mom_n_match.group(1), "momentum")
         op_m = mom_n_match.group(2)
         v_thr = float(mom_n_match.group(3))
         if mom_n_match.group(4) == '%':
             v_thr = v_thr / 100.0
-        serie_mom = close.pct_change(n_per)
-        long_conditions.append((serie_mom > v_thr) if op_m == ">" else (serie_mom < v_thr))
+        serie_mom = close.pct_change(n_per).replace([np.inf, -np.inf], np.nan)
+        if op_m == ">":
+            long_conditions.append((serie_mom > v_thr).fillna(False))
+        elif op_m == ">=":
+            long_conditions.append((serie_mom >= v_thr).fillna(False))
+        elif op_m == "<":
+            long_conditions.append((serie_mom < v_thr).fillna(False))
+        else:
+            long_conditions.append((serie_mom <= v_thr).fillna(False))
 
     # Z-Score temporal
-    z_match = re.search(r'zscore\s*\(\s*(\d+)\s*\)\s*(<|>)\s*(-?[\d\.]+)', rule_lower)
+    z_match = re.search(r'zscore\s*\(\s*(\d+)\s*\)\s*(<=|>=|<|>)\s*(-?\d+(?:\.\d+)?)', rule_lower)
     if z_match:
-        n_z, op_z, thr_z = int(z_match.group(1)), z_match.group(2), float(z_match.group(3))
+        n_z = _safe_pos_int(z_match.group(1), "zscore")
+        op_z, thr_z = z_match.group(2), float(z_match.group(3))
         z_ser = (close - close.rolling(n_z, min_periods=n_z).mean()) / close.rolling(n_z, min_periods=n_z).std().replace(0, np.nan)
-        long_conditions.append((z_ser < thr_z) if op_z == "<" else (z_ser > thr_z))
+        if op_z == "<":
+            long_conditions.append((z_ser < thr_z).fillna(False))
+        elif op_z == "<=":
+            long_conditions.append((z_ser <= thr_z).fillna(False))
+        elif op_z == ">":
+            long_conditions.append((z_ser > thr_z).fillna(False))
+        else:
+            long_conditions.append((z_ser >= thr_z).fillna(False))
 
-    # Compresion de Volatilidad / Squeeze (Engle, 1982; Bollinger, 2001)
+    # Compresion de Volatilidad / Squeeze puro (sin SMA(20) direccional oculto)
     if any(k in rule_lower for k in ["squeeze", "compresion volatilidad", "compresión volatilidad", "baja volatilidad"]):
         std20 = close.rolling(20, min_periods=20).std()
-        pct_vol = std20.rolling(120, min_periods=40).rank(pct=True)
-        long_conditions.append((pct_vol < 0.15) & (close > close.rolling(20).mean()))
+        pct_vol = std20.rolling(120, min_periods=120).rank(pct=True)
+        long_conditions.append((pct_vol < 0.15).fillna(False))
 
     # Expansion ATR (Wilder, 1978)
     if any(k in rule_lower for k in ["expansion atr", "expansión atr", "atr breakout"]):
         tr = pd.concat([(high - low), (high - close.shift(1)).abs(), (low - close.shift(1)).abs()], axis=1).max(axis=1)
         atr14 = tr.rolling(14, min_periods=14).mean()
-        long_conditions.append(close > (close.shift(1) + 1.5 * atr14))
+        long_conditions.append((close > (close.shift(1) + 1.5 * atr14)).fillna(False))
 
     # --- INDICADORES EXPLICITOS (Solo cuando el usuario los escribe o activa) ---
-    for m_sma in re.finditer(r'(?:close|precio)\s*(>|<)\s*sma\s*\(\s*(\d+)\s*\)', rule_lower):
-        op_s, per_s = m_sma.group(1), int(m_sma.group(2))
+    for m_sma in re.finditer(r'(?:close|precio|cierre)\s*(<=|>=|<|>)\s*sma\s*\(\s*(\d+)\s*\)', rule_lower):
+        op_s, per_s = m_sma.group(1), _safe_pos_int(m_sma.group(2), "sma")
         sma_s = close.rolling(per_s, min_periods=per_s).mean()
-        long_conditions.append((close > sma_s) if op_s == ">" else (close < sma_s))
+        if op_s == ">":
+            long_conditions.append((close > sma_s).fillna(False))
+        elif op_s == ">=":
+            long_conditions.append((close >= sma_s).fillna(False))
+        elif op_s == "<":
+            long_conditions.append((close < sma_s).fillna(False))
+        else:
+            long_conditions.append((close <= sma_s).fillna(False))
 
-    for m_ema in re.finditer(r'(?:close|precio)\s*(>|<)\s*ema\s*\(\s*(\d+)\s*\)', rule_lower):
-        op_e, per_e = m_ema.group(1), int(m_ema.group(2))
-        ema_e = close.ewm(span=per_e, adjust=False).mean()
-        long_conditions.append((close > ema_e) if op_e == ">" else (close < ema_e))
+    for m_ema in re.finditer(r'(?:close|precio|cierre)\s*(<=|>=|<|>)\s*ema\s*\(\s*(\d+)\s*\)', rule_lower):
+        op_e, per_e = m_ema.group(1), _safe_pos_int(m_ema.group(2), "ema")
+        ema_e = close.ewm(span=per_e, min_periods=per_e, adjust=False).mean()
+        if op_e == ">":
+            long_conditions.append((close > ema_e).fillna(False))
+        elif op_e == ">=":
+            long_conditions.append((close >= ema_e).fillna(False))
+        elif op_e == "<":
+            long_conditions.append((close < ema_e).fillna(False))
+        else:
+            long_conditions.append((close <= ema_e).fillna(False))
 
-    for m_cross in re.finditer(r'(sma|ema)\s*\(\s*(\d+)\s*\)\s*(>|<)\s*(sma|ema)\s*\(\s*(\d+)\s*\)', rule_lower):
-        t1, p1, op_c, t2, p2 = m_cross.group(1), int(m_cross.group(2)), m_cross.group(3), m_cross.group(4), int(m_cross.group(5))
-        s1 = close.rolling(p1, min_periods=p1).mean() if t1 == "sma" else close.ewm(span=p1, adjust=False).mean()
-        s2 = close.rolling(p2, min_periods=p2).mean() if t2 == "sma" else close.ewm(span=p2, adjust=False).mean()
-        long_conditions.append((s1 > s2) if op_c == ">" else (s1 < s2))
+    for m_cross in re.finditer(r'(sma|ema)\s*\(\s*(\d+)\s*\)\s*(<=|>=|<|>)\s*(sma|ema)\s*\(\s*(\d+)\s*\)', rule_lower):
+        t1, p1, op_c, t2, p2 = (
+            m_cross.group(1),
+            _safe_pos_int(m_cross.group(2), m_cross.group(1)),
+            m_cross.group(3),
+            m_cross.group(4),
+            _safe_pos_int(m_cross.group(5), m_cross.group(4)),
+        )
+        s1 = close.rolling(p1, min_periods=p1).mean() if t1 == "sma" else close.ewm(span=p1, min_periods=p1, adjust=False).mean()
+        s2 = close.rolling(p2, min_periods=p2).mean() if t2 == "sma" else close.ewm(span=p2, min_periods=p2, adjust=False).mean()
+        if op_c == ">":
+            long_conditions.append((s1 > s2).fillna(False))
+        elif op_c == ">=":
+            long_conditions.append((s1 >= s2).fillna(False))
+        elif op_c == "<":
+            long_conditions.append((s1 < s2).fillna(False))
+        else:
+            long_conditions.append((s1 <= s2).fillna(False))
 
     sma_tr = _safe_int(sma_trend, 0)
-    if sma_tr > 0 and "sma(" not in rule_lower:
+    if (
+        sma_tr > 0
+        and not re.search(r'\bsma\s*\(', rule_lower)
+        and not re.search(r'\bema\s*\(', rule_lower)
+    ):
         sma_val = close.rolling(sma_tr, min_periods=sma_tr).mean()
-        long_conditions.append(close > sma_val)
+        long_conditions.append((close > sma_val).fillna(False))
 
     rsi_t = _safe_float(rsi_thresh, 0.0)
     rsi_p = _safe_int(rsi_period, 14)
-    rsi_match = re.search(r'rsi\s*\(?\s*(\d*)\s*\)?\s*(<|>|<=|>=)\s*([\d\.]+)', rule_lower)
-    if rsi_match or ("rsi" in rule_lower and rsi_t > 0) or (rsi_t > 0 and not long_conditions):
-        eff_p = int(rsi_match.group(1)) if (rsi_match and rsi_match.group(1)) else (rsi_p if rsi_p > 0 else 14)
+    rsi_match = re.search(r'\brsi\s*\(?\s*(\d*)\s*\)?\s*(<=|>=|<|>)\s*(\d+(?:\.\d+)?)', rule_lower)
+    if rsi_match or (bool(re.search(r'\brsi\b', rule_lower)) and rsi_t > 0):
+        eff_p = _safe_pos_int(rsi_match.group(1), "rsi") if (rsi_match and rsi_match.group(1)) else (rsi_p if rsi_p > 0 else 14)
         delta = close.diff()
-        gain = delta.clip(lower=0.0).ewm(alpha=1.0 / eff_p, adjust=False).mean()
-        loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / eff_p, adjust=False).mean()
-        rs = gain / loss.replace(0.0, np.nan)
-        rsi = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
+        gain = delta.clip(lower=0.0).ewm(alpha=1.0 / eff_p, min_periods=eff_p, adjust=False).mean()
+        loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / eff_p, min_periods=eff_p, adjust=False).mean()
+        rsi = pd.Series(np.nan, index=data.index, dtype=float)
+        mask_valid = gain.notna() & loss.notna()
+        rsi[mask_valid & (loss == 0.0) & (gain > 0.0)] = 100.0
+        rsi[mask_valid & (loss == 0.0) & (gain == 0.0)] = 50.0
+        mask_ratio = mask_valid & (loss > 0.0)
+        rsi[mask_ratio] = 100.0 - (100.0 / (1.0 + (gain[mask_ratio] / loss[mask_ratio])))
         if rsi_match:
             op_r, val_r = rsi_match.group(2), float(rsi_match.group(3))
-            if op_r == "<": long_conditions.append(rsi < val_r)
-            elif op_r == ">": long_conditions.append(rsi > val_r)
-            elif op_r == "<=": long_conditions.append(rsi <= val_r)
-            elif op_r == ">=": long_conditions.append(rsi >= val_r)
+            if op_r == "<": long_conditions.append((rsi < val_r).fillna(False))
+            elif op_r == ">": long_conditions.append((rsi > val_r).fillna(False))
+            elif op_r == "<=": long_conditions.append((rsi <= val_r).fillna(False))
+            elif op_r == ">=": long_conditions.append((rsi >= val_r).fillna(False))
         else:
-            long_conditions.append(rsi < (rsi_t if rsi_t > 0 else 30.0))
+            long_conditions.append((rsi < (rsi_t if rsi_t > 0 else 30.0)).fillna(False))
 
-    if "volume" in rule_lower or "volumen" in rule_lower:
+    if re.search(r'\b(?:volume|volumen)\b', rule_lower) and not re.search(r'\b(?:volume|volumen)\s*<', rule_lower):
         vol_sma = volume.rolling(20, min_periods=20).mean()
-        long_conditions.append(volume > vol_sma)
+        long_conditions.append((volume > vol_sma).fillna(False))
 
     # Salida por tiempo explicita (ej. "salir en 3 barras" o "mantener 5 dias")
     hold_match = re.search(r'(?:salir en|mantener|hold)\s*(\d+)\s*(?:barras|dias|días|velas)', rule_lower)
     if hold_match:
-        hold_bars = int(hold_match.group(1))
+        hold_bars = _safe_pos_int(hold_match.group(1), "hold/mantener")
 
     if not long_conditions:
-        long_conditions.append(close > close.shift(1))
+        raise ValueError(
+            f"No se pudo interpretar ninguna condición válida desde rule_text={rule_text!r} "
+            "(o falta DatetimeIndex para reglas de calendario)."
+        )
 
     long_cond = long_conditions[0]
     for cond in long_conditions[1:]:

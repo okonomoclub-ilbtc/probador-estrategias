@@ -13,7 +13,11 @@ FICHAS_CRIPTO = {
     },
     "BTC": {
         "clase": "Criptomonedas (Activo Líder · Bitcoin)",
-        "referencia": "Liu & Tsyvinski (2021), Review of Financial Studies; Detry et al. (2021) sobre momentum en Bitcoin",
+        "referencia": (
+            "Liu & Tsyvinski (2021), Review of Financial Studies; "
+            "Detzel, Liu, Strauss, Zhou & Zhu (2021), Financial Management — 'Learning and predictability via technical analysis: Evidence from bitcoin and stocks with hard-to-value fundamentals'; "
+            "Borgards (2021), North American Journal of Economics and Finance"
+        ),
         "hipotesis_economica": "Explotar la persistencia de flujos institucionales y ciclos de halving/liquidez global en el activo con mayor profundidad del ecosistema.",
         "fundamento": "Bitcoin actúa como factor común principal del mercado cripto; sus rupturas sostenidas con estructura alcista presentan colas derechas positivas documentadas.",
         "persistencia": "Los períodos prolongados de consolidación lateral y correcciones del 25%–35% generan abandono psicológico en operadores discrecionales.",
