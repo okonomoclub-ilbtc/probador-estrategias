@@ -502,39 +502,38 @@ def fetch_crypto_hybrid(
     yf_sym = symbol_yf or _to_yahoo_crypto_symbol(symbol_ccxt)
     fallback_reason: Optional[str] = None
 
+    # Fuente primaria directa Yahoo Finance (estable globalmente y en Streamlit Cloud sin bloqueos geo/IP)
     try:
-        raw_ccxt = _fetch_kucoin_ccxt_ohlcv(symbol=symbol_ccxt, timeframe=tf, years=years)
+        raw_yf = _fetch_yfinance_ohlcv(ticker=yf_sym, timeframe=tf, years=years)
         res = _normalize_and_audit_ohlcv(
-            raw_df=raw_ccxt,
+            raw_df=raw_yf,
             asset_class="Crypto",
             symbol=symbol_ccxt.upper(),
             timeframe=tf,
-            provider_used="KuCoin API (ccxt Spot)",
+            provider_used=f"Yahoo Finance Spot ({yf_sym})",
             fallback_triggered=False,
             min_years=min_years,
             strict_min_years=strict_min_years,
         )
         res.print_banner()
         return res
-    except Exception as exc:
-        fallback_reason = f"Fallo en fuente primaria KuCoin/ccxt ({symbol_ccxt} {tf}): {exc}"
-        print(f"[DATA ENGINE][AVISO] {fallback_reason}")
-        print(f"[DATA ENGINE][FALLBACK] Conmutando automáticamente a Yahoo Finance ('{yf_sym}')...")
-
-    raw_yf = _fetch_yfinance_ohlcv(ticker=yf_sym, timeframe=tf, years=years)
-    res = _normalize_and_audit_ohlcv(
-        raw_df=raw_yf,
-        asset_class="Crypto",
-        symbol=symbol_ccxt.upper(),
-        timeframe=tf,
-        provider_used=f"Yahoo Finance Fallback ({yf_sym})",
-        fallback_triggered=True,
-        fallback_reason=fallback_reason,
-        min_years=min_years,
-        strict_min_years=strict_min_years,
-    )
-    res.print_banner()
-    return res
+    except Exception as exc_yf:
+        fallback_reason = f"Conmutando a KuCoin/ccxt tras aviso en Yahoo ({yf_sym}): {exc_yf}"
+        ccxt_pair = symbol_ccxt.replace("-USD", "/USDT") if "-USD" in symbol_ccxt else symbol_ccxt
+        raw_ccxt = _fetch_kucoin_ccxt_ohlcv(symbol=ccxt_pair, timeframe=tf, years=years)
+        res = _normalize_and_audit_ohlcv(
+            raw_df=raw_ccxt,
+            asset_class="Crypto",
+            symbol=symbol_ccxt.upper(),
+            timeframe=tf,
+            provider_used=f"KuCoin API Fallback ({ccxt_pair})",
+            fallback_triggered=True,
+            fallback_reason=fallback_reason,
+            min_years=min_years,
+            strict_min_years=strict_min_years,
+        )
+        res.print_banner()
+        return res
 
 
 def fetch_commodities_spread(
