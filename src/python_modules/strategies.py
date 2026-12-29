@@ -740,7 +740,7 @@ def custom_rule_strategy(
                 long_conditions.append(rsi >= thresh_val)
         elif "rsi" in rule_lower and "<" in rule_lower:
             long_conditions.append(rsi < eff_rsi_t)
-        elif rsi_t > 0:
+        elif "rsi" in rule_lower and rsi_t > 0:
             long_conditions.append(rsi < rsi_t)
 
     if use_sma_trend and sma_val is not None:
@@ -754,6 +754,20 @@ def custom_rule_strategy(
         n_days = int(breakout_match.group(1))
         rolling_max = high.rolling(n_days, min_periods=n_days).max().copy()
         long_conditions.append(close >= rolling_max)
+
+    mom_n_match = re.search(r'(?:momentum|mom|retorno|return)\s*\(\s*(\d+)\s*\)\s*>\s*(-?[\d\.]+)\s*(%?)', rule_lower)
+    if mom_n_match:
+        n_per = int(mom_n_match.group(1))
+        v_thr = float(mom_n_match.group(2))
+        if mom_n_match.group(3) == '%':
+            v_thr = v_thr / 100.0
+        long_conditions.append(close.pct_change(n_per) > v_thr)
+
+    ema_sma_match = re.search(r'ema\s*\(\s*(\d+)\s*\)\s*>\s*sma\s*\(\s*(\d+)\s*\)', rule_lower)
+    if ema_sma_match:
+        e_len = int(ema_sma_match.group(1))
+        s_len = int(ema_sma_match.group(2))
+        long_conditions.append(close.ewm(span=e_len, adjust=False).mean() > close.rolling(s_len, min_periods=s_len).mean())
 
     ret_match = re.search(r'(?:return|retorno|pct_change)\s*(?:>\s*|por encima de\s*)([\d\.]+)\s*(%?)', rule_lower)
     if ret_match:
