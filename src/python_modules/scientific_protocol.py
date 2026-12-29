@@ -7,6 +7,7 @@ import hashlib
 from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
+from knowledge_base import construir_ficha_investigacion
 
 BASE_CONOCIMIENTO_ACADEMICO = {
     "Criptomonedas": {
@@ -56,22 +57,11 @@ BASE_CONOCIMIENTO_ACADEMICO = {
     }
 }
 
-def obtener_ficha_fundamento(asset_class: str, hurst_val: float = 0.50) -> dict:
-    clave = "Acciones / ETFs"
-    ac_low = str(asset_class).lower()
-    if "cripto" in ac_low:
-        clave = "Criptomonedas"
-    elif "indice" in ac_low or "índice" in ac_low:
-        clave = "Índices Bursátiles"
-    elif "commodit" in ac_low or "oro" in ac_low or "futuro" in ac_low:
-        clave = "Commodities"
-    elif "forex" in ac_low or "divisa" in ac_low:
-        clave = "Forex"
-
-    base = BASE_CONOCIMIENTO_ACADEMICO[clave].copy()
-    base["clase_detectada"] = clave
-    base["hurst_observado"] = round(float(hurst_val), 3)
-    return base
+def obtener_ficha_fundamento(asset_class: str, hurst_val: float = 0.50, symbol: str = "", ac_1: float = 0.0, ac_5: float = 0.0, skew: float = 0.0) -> dict:
+    f = construir_ficha_investigacion(symbol=symbol, asset_class=asset_class, hurst=hurst_val, ac_1=ac_1, ac_5=ac_5, skew=skew)
+    f["clase_detectada"] = f.get("clase", asset_class)
+    f["guia_modelado"] = f"{f.get('nombre_familia', '')}: {f.get('camino_exploracion', '')} ({f.get('advertencia_riesgo', '')})"
+    return f
 
 def _normalizar_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
     cols = {c.lower().strip(): c for c in df.columns}
@@ -141,11 +131,12 @@ def ejecutar_aed_insample(df_is: pd.DataFrame, asset_class: str = "Acciones / ET
     ac_20 = float(r.autocorr(20)) if not np.isnan(r.autocorr(20)) else 0.0
     hurst = _calcular_hurst_rs(c)
     vol_anual = float(r.std() * np.sqrt(252) * 100.0)
-    ficha_acad = obtener_ficha_fundamento(asset_class, hurst)
+    skew_val = float(r.skew()) if not np.isnan(r.skew()) else 0.0
+    ficha_acad = obtener_ficha_fundamento(asset_class, hurst, ac_1=ac_1, ac_5=ac_5, skew=skew_val)
 
-    if hurst > 0.54 or ac_5 > 0.04 or ac_20 > 0.04:
+    if hurst > 0.545 and (ac_1 > 0.0 or ac_5 > 0.03):
         dinamica_observada = f"📈 **Persistencia Direccional Detectada (Hurst = `{hurst:.3f}` | Autocorr 5d = `{ac_5:.3f}`):** El activo sostiene impulsos en el tramo In-Sample."
-    elif hurst < 0.46 or ac_1 < -0.05:
+    elif hurst < 0.475 or ac_1 < -0.045:
         dinamica_observada = f"🔄 **Antipersistencia / Reversión Detectada (Hurst = `{hurst:.3f}` | Autocorr 1d = `{ac_1:.3f}`):** El activo tiende a corregir excesos de corto plazo."
     else:
         dinamica_observada = f"⚖️ **Régimen Mixto / Ruido Corto (Hurst = `{hurst:.3f}`):** Requiere filtros estructurales de régimen antes de activar entradas."
