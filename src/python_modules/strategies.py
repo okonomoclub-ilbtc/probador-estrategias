@@ -682,111 +682,205 @@ def mean_reversion_rsi2_connors(
 
 def custom_rule_strategy(
     df: pd.DataFrame,
-    rule_text: str = "RSI < 30 and Close > SMA(200)",
+    rule_text: str = "Close > SMA(50)",
     custom_name: str = "Estrategia Custom",
-    rsi_thresh: float = 30.0,
+    rsi_thresh: float = 0.0,
     rsi_period: int = 14,
-    sma_trend: int = 200,
-    sma_exit: int = 10,
+    sma_trend: int = 0,
+    sma_exit: int = 0,
     slippage_bps: Optional[float] = None,
     commission_bps: Optional[float] = None,
     extra_latency_bars: int = 0,
 ) -> StrategyBacktestResult:
-    """Estrategia Personalizada con Regla en Lenguaje Natural e Indicadores Dinámicos (0 = Desactivado)."""
+    """
+    Motor No-Code Universal basado en el Compendio de Estrategias Cuantitativas (Zero Hidden Bias).
+    Soporta primitivas puras de Calendario, Accion del Precio, Rangos, Volatilidad, Gaps e Indicadores Explicitos.
+    Jamas inyecta medias moviles ni filtros ocultos no solicitados por el usuario.
+    """
+    import re
     data = _validate_ohlcv_columns(df).copy()
     close = data["close"].astype(float).copy()
+    open_p = data["open"].astype(float).copy() if "open" in data.columns else close.copy()
     high = data["high"].astype(float).copy()
     low = data["low"].astype(float).copy()
     volume = data["volume"].astype(float).copy() if "volume" in data.columns else pd.Series(1.0, index=data.index, copy=True)
 
-    rsi_t = _safe_float(rsi_thresh, 30.0)
-    rsi_p = _safe_int(rsi_period, 14)
-    sma_tr = _safe_int(sma_trend, 200)
-    sma_ex = _safe_int(sma_exit, 10)
-
-    rule_lower = rule_text.lower() if rule_text else ""
-
-    use_rsi = (rsi_p > 0 and rsi_t > 0) or ("rsi" in rule_lower and (rsi_p > 0 or rsi_t > 0))
-    rsi = None
-    if use_rsi:
-        eff_rsi_p = rsi_p if rsi_p > 0 else 14
-        delta = close.diff()
-        gain = delta.clip(lower=0.0).ewm(alpha=1.0 / eff_rsi_p, adjust=False).mean()
-        loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / eff_rsi_p, adjust=False).mean()
-        rs = gain / loss.replace(0.0, np.nan)
-        rsi = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0).copy()
-
-    use_sma_trend = (sma_tr > 0) or ("sma" in rule_lower or "ema" in rule_lower or "tendencia" in rule_lower)
-    sma_val = None
-    if use_sma_trend and sma_tr > 0:
-        sma_val = close.rolling(sma_tr, min_periods=sma_tr).mean().copy()
-
+    rule_lower = (rule_text or "").lower().strip()
     long_conditions = []
+    es_regla_puntual_1barra = False
+    hold_bars = 0
 
-    import re
-    if use_rsi and rsi is not None:
-        eff_rsi_t = rsi_t if rsi_t > 0 else 30.0
-        rsi_match = re.search(r'rsi\s*\(?\s*(\d*)\s*\)?\s*(<|>|<=|>=)\s*([\d\.]+)', rule_lower)
-        if rsi_match:
-            op = rsi_match.group(2)
-            thresh_val = float(rsi_match.group(3))
-            if op == '<':
-                long_conditions.append(rsi < thresh_val)
-            elif op == '>':
-                long_conditions.append(rsi > thresh_val)
-            elif op == '<=':
-                long_conditions.append(rsi <= thresh_val)
-            elif op == '>=':
-                long_conditions.append(rsi >= thresh_val)
-        elif "rsi" in rule_lower and "<" in rule_lower:
-            long_conditions.append(rsi < eff_rsi_t)
-        elif "rsi" in rule_lower and rsi_t > 0:
-            long_conditions.append(rsi < rsi_t)
+    # --- DOMINIO 5: CALENDARIO Y ESTACIONALIDAD (Sin Look-Ahead) ---
+    dias_map = {
+        "lunes": 0, "monday": 0,
+        "martes": 1, "tuesday": 1,
+        "miercoles": 2, "miércoles": 2, "wednesday": 2,
+        "jueves": 3, "thursday": 3,
+        "viernes": 4, "friday": 4,
+        "sabado": 5, "sábado": 5, "saturday": 5,
+        "domingo": 6, "sunday": 6,
+    }
+    if isinstance(data.index, pd.DatetimeIndex):
+        dias_detectados = [num for nombre, num in dias_map.items() if re.search(rf"\b{nombre}\b", rule_lower)]
+        if dias_detectados:
+            long_conditions.append(pd.Series(data.index.dayofweek.isin(dias_detectados), index=data.index))
+            es_regla_puntual_1barra = True
 
-    if use_sma_trend and sma_val is not None:
-        if "close > sma" in rule_lower or "precio > sma" in rule_lower or "close >" in rule_lower or "sma" in rule_lower:
-            long_conditions.append(close > sma_val)
-        elif sma_tr > 0:
-            long_conditions.append(close > sma_val)
+        # Turn-of-the-Month (TOM): ultimos 3 dias del mes calendario (usando calendario puro sin mirar filas futuras)
+        if any(k in rule_lower for k in ["fin de mes", "final de mes", "end of month", "cierre de mes", "turn of the month"]):
+            days_in_m = data.index.days_in_month
+            cond_eom = pd.Series(data.index.day >= (days_in_m - 3), index=data.index)
+            long_conditions.append(cond_eom)
+            es_regla_puntual_1barra = True
 
-    breakout_match = re.search(r'(?:max|highest|maximo|ruptura)\s*\(?\s*(\d+)\s*\)?', rule_lower)
+        if any(k in rule_lower for k in ["inicio de mes", "principio de mes", "start of month", "primeros dias del mes"]):
+            cond_bom = pd.Series(data.index.day <= 3, index=data.index)
+            long_conditions.append(cond_bom)
+            es_regla_puntual_1barra = True
+
+    # --- DOMINIO 3 Y 6: ACCION DEL PRECIO PURA, VELAS, RANGOS Y GAPS ---
+    if any(k in rule_lower for k in ["cierre > apertura", "close > open", "vela alcista", "intraday"]):
+        long_conditions.append(close > open_p)
+
+    if any(k in rule_lower for k in ["cierre > cierre anterior", "close > close[1]", "continuidad del impulso", "impulso alcista"]):
+        long_conditions.append(close > close.shift(1))
+
+    # Inside Bar / Outside Bar (Crabel, 1990)
+    if "inside bar" in rule_lower or "barra interior" in rule_lower:
+        is_inside = (high < high.shift(1)) & (low > low.shift(1))
+        long_conditions.append(is_inside)
+
+    if "outside bar" in rule_lower or "barra envolvente" in rule_lower:
+        is_outside = (high > high.shift(1)) & (low < low.shift(1)) & (close > open_p)
+        long_conditions.append(is_outside)
+
+    # Opening Range Breakout (ORB) / Primera hora
+    if any(k in rule_lower for k in ["primera hora", "opening range", "rango inicial", "orb"]):
+        rango_s = (high - low).replace(0, np.nan)
+        ibs_s = ((close - low) / rango_s).fillna(0.5)
+        long_conditions.append((close > high.shift(1)) & (ibs_s > 0.65))
+        es_regla_puntual_1barra = True
+
+    # Internal Bar Strength (IBS)
+    ibs_match = re.search(r'ibs\s*(<|>|<=|>=)\s*([\d\.]+)', rule_lower)
+    if ibs_match:
+        op_i, val_i = ibs_match.group(1), float(ibs_match.group(2))
+        rango_s = (high - low).replace(0, np.nan)
+        ibs_s = ((close - low) / rango_s).fillna(0.5)
+        long_conditions.append((ibs_s < val_i) if "<" in op_i else (ibs_s > val_i))
+
+    # Ruptura de Canales / Donchian / 52-Week High (Brock et al., 1992)
+    breakout_match = re.search(r'(?:max|highest|maximo|máximo|ruptura|donchian)\s*\(?\s*(\d+)\s*\)?', rule_lower)
     if breakout_match:
         n_days = int(breakout_match.group(1))
-        rolling_max = high.rolling(n_days, min_periods=n_days).max().copy()
-        long_conditions.append(close >= rolling_max)
+        rolling_max = high.shift(1).rolling(n_days, min_periods=n_days).max().copy()
+        long_conditions.append(close > rolling_max)
 
-    mom_n_match = re.search(r'(?:momentum|mom|retorno|return)\s*\(\s*(\d+)\s*\)\s*>\s*(-?[\d\.]+)\s*(%?)', rule_lower)
+    # Falla de Ruptura / Barrido de Liquidez / Turtle Soup (Osler, 2005)
+    sweep_match = re.search(r'(?:trampa|sweep|barrido|turtle soup|falla ruptura)\s*\(?\s*(\d*)\s*\)?', rule_lower)
+    if sweep_match:
+        n_sw = int(sweep_match.group(1)) if sweep_match.group(1) else 20
+        prev_min = low.shift(1).rolling(n_sw, min_periods=n_sw).min()
+        long_conditions.append((low < prev_min) & (close > prev_min))
+
+    # Gaps de Apertura (Amihud & Mendelson, 1987; Chan, 2003)
+    gap_pct = (open_p / close.shift(1)) - 1.0
+    if any(k in rule_lower for k in ["fade gap", "reversion gap", "reversión gap", "gap bajista"]):
+        long_conditions.append((gap_pct < -0.005) & (gap_pct > -0.05))
+        es_regla_puntual_1barra = True
+    elif any(k in rule_lower for k in ["gap alcista", "gap & go", "continuacion gap"]):
+        long_conditions.append(gap_pct > 0.005)
+
+    # Rachas consecutivas bajistas / alcistas (streak)
+    streak_down_match = re.search(r'(?:racha bajista|cierres bajistas|dias rojos|streak down)\s*\(?\s*(\d+)\s*\)?', rule_lower)
+    if streak_down_match:
+        k_st = int(streak_down_match.group(1))
+        is_red = (close < close.shift(1)).astype(int)
+        red_sum = is_red.rolling(k_st, min_periods=k_st).sum()
+        long_conditions.append(red_sum == k_st)
+
+    # --- DOMINIO 2 Y 4: RETORNOS, VOLATILIDAD Y ESTADISTICA ---
+    mom_n_match = re.search(r'(?:momentum|mom|retorno|return)\s*\(\s*(\d+)\s*\)\s*(>|<)\s*(-?[\d\.]+)\s*(%?)', rule_lower)
     if mom_n_match:
         n_per = int(mom_n_match.group(1))
-        v_thr = float(mom_n_match.group(2))
-        if mom_n_match.group(3) == '%':
+        op_m = mom_n_match.group(2)
+        v_thr = float(mom_n_match.group(3))
+        if mom_n_match.group(4) == '%':
             v_thr = v_thr / 100.0
-        long_conditions.append(close.pct_change(n_per) > v_thr)
+        serie_mom = close.pct_change(n_per)
+        long_conditions.append((serie_mom > v_thr) if op_m == ">" else (serie_mom < v_thr))
 
-    ema_sma_match = re.search(r'ema\s*\(\s*(\d+)\s*\)\s*>\s*sma\s*\(\s*(\d+)\s*\)', rule_lower)
-    if ema_sma_match:
-        e_len = int(ema_sma_match.group(1))
-        s_len = int(ema_sma_match.group(2))
-        long_conditions.append(close.ewm(span=e_len, adjust=False).mean() > close.rolling(s_len, min_periods=s_len).mean())
+    # Z-Score temporal
+    z_match = re.search(r'zscore\s*\(\s*(\d+)\s*\)\s*(<|>)\s*(-?[\d\.]+)', rule_lower)
+    if z_match:
+        n_z, op_z, thr_z = int(z_match.group(1)), z_match.group(2), float(z_match.group(3))
+        z_ser = (close - close.rolling(n_z, min_periods=n_z).mean()) / close.rolling(n_z, min_periods=n_z).std().replace(0, np.nan)
+        long_conditions.append((z_ser < thr_z) if op_z == "<" else (z_ser > thr_z))
 
-    ret_match = re.search(r'(?:return|retorno|pct_change)\s*(?:>\s*|por encima de\s*)([\d\.]+)\s*(%?)', rule_lower)
-    if ret_match:
-        val = float(ret_match.group(1))
-        if ret_match.group(2) == '%':
-            val = val / 100.0
-        long_conditions.append(close.pct_change(1) > val)
+    # Compresion de Volatilidad / Squeeze (Engle, 1982; Bollinger, 2001)
+    if any(k in rule_lower for k in ["squeeze", "compresion volatilidad", "compresión volatilidad", "baja volatilidad"]):
+        std20 = close.rolling(20, min_periods=20).std()
+        pct_vol = std20.rolling(120, min_periods=40).rank(pct=True)
+        long_conditions.append((pct_vol < 0.15) & (close > close.rolling(20).mean()))
+
+    # Expansion ATR (Wilder, 1978)
+    if any(k in rule_lower for k in ["expansion atr", "expansión atr", "atr breakout"]):
+        tr = pd.concat([(high - low), (high - close.shift(1)).abs(), (low - close.shift(1)).abs()], axis=1).max(axis=1)
+        atr14 = tr.rolling(14, min_periods=14).mean()
+        long_conditions.append(close > (close.shift(1) + 1.5 * atr14))
+
+    # --- INDICADORES EXPLICITOS (Solo cuando el usuario los escribe o activa) ---
+    for m_sma in re.finditer(r'(?:close|precio)\s*(>|<)\s*sma\s*\(\s*(\d+)\s*\)', rule_lower):
+        op_s, per_s = m_sma.group(1), int(m_sma.group(2))
+        sma_s = close.rolling(per_s, min_periods=per_s).mean()
+        long_conditions.append((close > sma_s) if op_s == ">" else (close < sma_s))
+
+    for m_ema in re.finditer(r'(?:close|precio)\s*(>|<)\s*ema\s*\(\s*(\d+)\s*\)', rule_lower):
+        op_e, per_e = m_ema.group(1), int(m_ema.group(2))
+        ema_e = close.ewm(span=per_e, adjust=False).mean()
+        long_conditions.append((close > ema_e) if op_e == ">" else (close < ema_e))
+
+    for m_cross in re.finditer(r'(sma|ema)\s*\(\s*(\d+)\s*\)\s*(>|<)\s*(sma|ema)\s*\(\s*(\d+)\s*\)', rule_lower):
+        t1, p1, op_c, t2, p2 = m_cross.group(1), int(m_cross.group(2)), m_cross.group(3), m_cross.group(4), int(m_cross.group(5))
+        s1 = close.rolling(p1, min_periods=p1).mean() if t1 == "sma" else close.ewm(span=p1, adjust=False).mean()
+        s2 = close.rolling(p2, min_periods=p2).mean() if t2 == "sma" else close.ewm(span=p2, adjust=False).mean()
+        long_conditions.append((s1 > s2) if op_c == ">" else (s1 < s2))
+
+    sma_tr = _safe_int(sma_trend, 0)
+    if sma_tr > 0 and "sma(" not in rule_lower:
+        sma_val = close.rolling(sma_tr, min_periods=sma_tr).mean()
+        long_conditions.append(close > sma_val)
+
+    rsi_t = _safe_float(rsi_thresh, 0.0)
+    rsi_p = _safe_int(rsi_period, 14)
+    rsi_match = re.search(r'rsi\s*\(?\s*(\d*)\s*\)?\s*(<|>|<=|>=)\s*([\d\.]+)', rule_lower)
+    if rsi_match or ("rsi" in rule_lower and rsi_t > 0) or (rsi_t > 0 and not long_conditions):
+        eff_p = int(rsi_match.group(1)) if (rsi_match and rsi_match.group(1)) else (rsi_p if rsi_p > 0 else 14)
+        delta = close.diff()
+        gain = delta.clip(lower=0.0).ewm(alpha=1.0 / eff_p, adjust=False).mean()
+        loss = (-delta.clip(upper=0.0)).ewm(alpha=1.0 / eff_p, adjust=False).mean()
+        rs = gain / loss.replace(0.0, np.nan)
+        rsi = (100.0 - (100.0 / (1.0 + rs))).fillna(50.0)
+        if rsi_match:
+            op_r, val_r = rsi_match.group(2), float(rsi_match.group(3))
+            if op_r == "<": long_conditions.append(rsi < val_r)
+            elif op_r == ">": long_conditions.append(rsi > val_r)
+            elif op_r == "<=": long_conditions.append(rsi <= val_r)
+            elif op_r == ">=": long_conditions.append(rsi >= val_r)
+        else:
+            long_conditions.append(rsi < (rsi_t if rsi_t > 0 else 30.0))
 
     if "volume" in rule_lower or "volumen" in rule_lower:
-        vol_sma = volume.rolling(20, min_periods=20).mean().copy()
+        vol_sma = volume.rolling(20, min_periods=20).mean()
         long_conditions.append(volume > vol_sma)
 
+    # Salida por tiempo explicita (ej. "salir en 3 barras" o "mantener 5 dias")
+    hold_match = re.search(r'(?:salir en|mantener|hold)\s*(\d+)\s*(?:barras|dias|días|velas)', rule_lower)
+    if hold_match:
+        hold_bars = int(hold_match.group(1))
+
     if not long_conditions:
-        if sma_val is not None:
-            long_conditions.append(close > sma_val)
-        if rsi is not None:
-            long_conditions.append(rsi < 50.0)
-        if not long_conditions:
-            long_conditions.append(close > close.shift(1))
+        long_conditions.append(close > close.shift(1))
 
     long_cond = long_conditions[0]
     for cond in long_conditions[1:]:
@@ -796,7 +890,19 @@ def custom_rule_strategy(
     signals = pd.Series(0.0, index=data.index, dtype=float, copy=True)
     signals[long_cond] = 1.0
 
-    if sma_ex > 0:
+    sma_ex = _safe_int(sma_exit, 0)
+    if hold_bars > 0:
+        sig_arr = signals.to_numpy(copy=True)
+        out_arr = np.zeros_like(sig_arr)
+        rem = 0
+        for i in range(len(sig_arr)):
+            if sig_arr[i] > 0 and rem == 0:
+                rem = hold_bars
+            if rem > 0:
+                out_arr[i] = 1.0
+                rem -= 1
+        signals = pd.Series(out_arr, index=data.index, dtype=float, copy=True)
+    elif sma_ex > 0 and not es_regla_puntual_1barra:
         sma_exit_val = close.rolling(sma_ex, min_periods=sma_ex).mean().copy()
         in_pos = False
         sig_arr = signals.to_numpy(copy=True)
@@ -818,10 +924,9 @@ def custom_rule_strategy(
         df=data,
         raw_signals=signals,
         strategy_name=custom_name,
-        params={"rule_text": rule_text, "rsi_thresh": rsi_thresh, "rsi_period": rsi_period, "sma_trend": sma_trend, "sma_exit": sma_exit},
+        params={"rule_text": rule_text, "rsi_thresh": rsi_t, "rsi_period": rsi_p, "sma_trend": sma_tr, "sma_exit": sma_ex},
         slippage_bps=slippage_bps,
         commission_bps=commission_bps,
         extra_latency_bars=extra_latency_bars,
         already_shifted=False,
     )
-

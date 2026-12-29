@@ -57,8 +57,8 @@ BASE_CONOCIMIENTO_ACADEMICO = {
     }
 }
 
-def obtener_ficha_fundamento(asset_class: str, hurst_val: float = 0.50, symbol: str = "", ac_1: float = 0.0, ac_5: float = 0.0, skew: float = 0.0) -> dict:
-    f = construir_ficha_investigacion(symbol=symbol, asset_class=asset_class, hurst=hurst_val, ac_1=ac_1, ac_5=ac_5, skew=skew)
+def obtener_ficha_fundamento(asset_class: str, hurst_val: float = 0.50, symbol: str = "", ac_1: float = 0.0, ac_5: float = 0.0, skew: float = 0.0, vol_anual: float = 20.0) -> dict:
+    f = construir_ficha_investigacion(symbol=symbol, asset_class=asset_class, hurst=hurst_val, ac_1=ac_1, ac_5=ac_5, skew=skew, vol_anual=vol_anual)
     f["clase_detectada"] = f.get("clase", asset_class)
     f["guia_modelado"] = f"{f.get('nombre_familia', '')}: {f.get('camino_exploracion', '')} ({f.get('advertencia_riesgo', '')})"
     return f
@@ -132,14 +132,14 @@ def ejecutar_aed_insample(df_is: pd.DataFrame, asset_class: str = "Acciones / ET
     hurst = _calcular_hurst_rs(c)
     vol_anual = float(r.std() * np.sqrt(252) * 100.0)
     skew_val = float(r.skew()) if not np.isnan(r.skew()) else 0.0
-    ficha_acad = obtener_ficha_fundamento(asset_class, hurst, ac_1=ac_1, ac_5=ac_5, skew=skew_val)
+    ficha_acad = obtener_ficha_fundamento(asset_class, hurst, ac_1=ac_1, ac_5=ac_5, skew=skew_val, vol_anual=vol_anual)
 
     if hurst > 0.545 and (ac_1 > 0.0 or ac_5 > 0.03):
         dinamica_observada = f"📈 **Persistencia Direccional Detectada (Hurst = `{hurst:.3f}` | Autocorr 5d = `{ac_5:.3f}`):** El activo sostiene impulsos en el tramo In-Sample."
-    elif hurst < 0.475 or ac_1 < -0.045:
+    elif hurst < 0.45 and ac_1 < -0.03:
         dinamica_observada = f"🔄 **Antipersistencia / Reversión Detectada (Hurst = `{hurst:.3f}` | Autocorr 1d = `{ac_1:.3f}`):** El activo tiende a corregir excesos de corto plazo."
     else:
-        dinamica_observada = f"⚖️ **Régimen Mixto / Ruido Corto (Hurst = `{hurst:.3f}`):** Requiere filtros estructurales de régimen antes de activar entradas."
+        dinamica_observada = f"⚖️ **Conducta Mixta / No Concluyente (Hurst = `{hurst:.3f}` | Autocorr 1d = `{ac_1:.3f}` | 5d = `{ac_5:.3f}`):** Los indicadores físicos no apuntan de forma unívoca a tendencia o reversión pura; evita forzar reglas simples sin filtro de régimen o calendario."
 
     tabla_horizontes = pd.DataFrame({
         "Horizonte": ["1 Barra", "3 Barras", "5 Barras", "10 Barras"],
