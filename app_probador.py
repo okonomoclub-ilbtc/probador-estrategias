@@ -918,7 +918,9 @@ with tab1:
 
             # Aislamiento estricto: la auditoria principal corre SOLO sobre el tramo In-Sample (Boveda OOS sellada)
             from dataclasses import replace as _dc_replace
-            df_is_aligned = df.loc[df.index.tz_localize(None) <= boveda_info["df_is"].index[-1]] if getattr(df.index, "tz", None) is not None else df.loc[df.index <= boveda_info["df_is"].index[-1]]
+            _idx_df_naive = df.index.tz_localize(None) if getattr(df.index, "tz", None) is not None else df.index
+            _corte_is_naive = pd.Timestamp(boveda_info["df_is"].index[-1]).tz_localize(None) if getattr(pd.Timestamp(boveda_info["df_is"].index[-1]), "tz", None) is not None else pd.Timestamp(boveda_info["df_is"].index[-1])
+            df_is_aligned = df.loc[_idx_df_naive <= _corte_is_naive]
             if len(df_is_aligned) < 60:
                 df_is_aligned = df.copy()
             ingestion_is = _dc_replace(
@@ -1012,7 +1014,7 @@ with tab1:
                         bt_full_vis = strategy_fn(df, **effective_strategy_kwargs, slippage_bps=ingestion.slippage_bps, commission_bps=ingestion.commission_bps)
                         eq_full_norm = bt_full_vis.equity_curve / float(bt_full_vis.equity_curve.iloc[0])
                         idx_naive = eq_full_norm.index.tz_localize(None) if getattr(eq_full_norm.index, "tz", None) is not None else eq_full_norm.index
-                        is_mask = idx_naive <= boveda_info["df_is"].index[-1]
+                        is_mask = idx_naive <= _corte_is_naive
                         chart_df = pd.DataFrame({
                             "Tramo In-Sample": eq_full_norm.where(is_mask),
                             "Bóveda Out-of-Sample (Ciega)": eq_full_norm.where(~is_mask),
