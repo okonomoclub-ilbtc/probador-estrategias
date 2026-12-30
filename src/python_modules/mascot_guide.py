@@ -50,7 +50,7 @@ def _build_frenchie_svg(state: str, accent: str, is_fail: bool = False) -> str:
         <circle cx="115" cy="74" r="2" fill="#78716c"/>
         """
 
-    svg = f"""<svg xmlns="http://w3.org" width="140" height="145" viewBox="0 0 140 145">
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="140" height="145" viewBox="0 0 140 145">
       <style>
         @keyframes frenchieFloat {{ 0%, 100% {{ transform: translateY(0px); }} 50% {{ transform: translateY(-4px); }} }}
         @keyframes frenchieBounce {{ 0%, 100% {{ transform: scale(1); }} 50% {{ transform: scale(1.04); }} }}
