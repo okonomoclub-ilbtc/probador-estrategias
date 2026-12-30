@@ -47,6 +47,7 @@ from strategies import (
     custom_rule_strategy,
 )
 from torture_engine import run_institutional_audit
+from mascot_guide import render_dog_guide
 from phase1_backtest_robustness import deflated_sharpe_ratio
 from phase4_deployment_generator import generate_phase4_deployment_package
 from scientific_protocol import (
@@ -851,6 +852,11 @@ with tab1:
                 col4.metric("≥ 5 años", "✅ VERIFICADO" if ingestion.is_min_span_valid else "⚠️ INSUFICIENTE")
                 st.caption(f"UTC: {ingestion.start_utc} → {ingestion.end_utc} | Costos: {ingestion.commission_bps:.1f} bps comm + {ingestion.slippage_bps:.1f} bps slip")
 
+            render_dog_guide(
+                "guia_inicio",
+                "¡Hola! Soy tu Guardián Estadístico",
+                "Escribe tu regla en español normal en la barra lateral (sin filtros ocultos) o sube tu CSV. Yo vigilaré que no haya sobreajuste antes de abrir la Bóveda OOS."
+            )
             # --- LABORATORIO CIENTIFICO INTEGRADO (AED IN-SAMPLE · BOVEDA OOS · ANTI LOOK-AHEAD · MESETA) ---
             boveda_info = particionar_boveda_oos(df, ratio_is=0.70)
             aed_res = ejecutar_aed_insample(boveda_info["df_is"])
@@ -925,6 +931,11 @@ with tab1:
                         robust_param2=robust_param2,
                     )
                 except ValueError as ve:
+                    render_dog_guide(
+                        "ups_caida",
+                        "¡Ups! Me tropecé leyendo esa regla o archivo",
+                        "No te preocupes: revisa abajo los ejemplos de sintaxis válida (como 'ruptura de 20', 'fin de mes' o 'close > sma(50)') y vuelve a intentarlo."
+                    )
                     st.error(
                         f"⚠️ **Regla o datos inválidos:** {ve}\n\n"
                         "**Ejemplos de sintaxis soportada en Estrategia Personalizada:**\n"
@@ -961,6 +972,18 @@ with tab1:
             cps = audit_result.get("cps", {})
             verdict = audit_result.get("verdict", "DESCONOCIDO")
             sharpe_net = audit_result.get("sharpe_net", 0.0)
+            if "FAIL" in str(verdict).upper() or dsr.get("verdict", "").startswith("🔴"):
+                render_dog_guide(
+                    "veredicto",
+                    "¡Casco puesto! La regla no pasó el filtro de rigor",
+                    "Mejor descubrirlo aquí en laboratorio que arriesgar capital real. Abre la Radiografía Neutral (AED) para ver qué dinámica real tiene el activo."
+                )
+            else:
+                render_dog_guide(
+                    "veredicto",
+                    "¡Músculo estadístico comprobado!",
+                    "Tu estrategia superó los filtros forenses en In-Sample. Ya puedes revisar su estabilidad y autorizar la apertura de la Bóveda OOS ciega."
+                )
 
             # Extracción segura de Profit Factor (pf) con cálculo de respaldo si no está presente
             pf = audit_result.get("profit_factor", audit_result.get("pf", 0.0))
