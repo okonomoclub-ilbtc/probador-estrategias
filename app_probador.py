@@ -859,7 +859,7 @@ with tab1:
             )
             # --- LABORATORIO CIENTIFICO INTEGRADO (AED IN-SAMPLE · BOVEDA OOS · ANTI LOOK-AHEAD · MESETA) ---
             boveda_info = particionar_boveda_oos(df, ratio_is=0.70)
-            aed_res = ejecutar_aed_insample(boveda_info["df_is"])
+            aed_res = ejecutar_aed_insample(boveda_info["df_is"], asset_class=asset_class)
             la_res = auditar_lookahead_recursivo(boveda_info["df_is"])
             zr_res = evaluar_zonas_robustas(boveda_info["df_is"], friction_bps=_resolve_friction_bps(asset_class))
 
@@ -872,24 +872,30 @@ with tab1:
                 b4.metric("Meseta de Robustez", f"{zr_res['pct_rentable']}% vecinos", "Sólida" if zr_res["es_meseta"] else "Sensible")
 
                 if aed_res.get("valido"):
-                    st.info(f"**Personalidad del Activo (In-Sample):** {aed_res['diagnostico']} (Autocorrelación retardo 1: `{aed_res['autocorr_1']}` · Días alcistas: `{aed_res['dias_alcistas_pct']}%`)")
+                    din_txt = aed_res.get("dinamica_observada") or aed_res.get("diagnostico") or "Análisis exploratorio completado."
+                    st.info(f"{din_txt} (Hurst IS: `{aed_res.get('hurst_is', 'N/A')}` · Autocorr 1d: `{aed_res.get('autocorr_1', 0.0)}` · Volatilidad Anual: `{aed_res.get('volatilidad_anual_pct', 0.0)}%`)")
+                    fa = aed_res.get("ficha_academica", {})
+                    if fa:
+                        with st.expander(f"📑 Ficha de Fundamento Económico — {fa.get('nombre_familia', '')}", expanded=False):
+                            st.markdown(f"- **1. Hipótesis Económica:** {fa.get('hipotesis_economica', '')}")
+                            st.markdown(f"- **2. Fundamento:** {fa.get('fundamento', '')} *(Ref: {fa.get('referencia', '')})*")
+                            st.markdown(f"- **3. Persistencia del Fundamento:** {fa.get('persistencia', '')}")
+                            st.markdown(f"- **4. Condición de Apagado:** {fa.get('condicion_apagado', '')}")
+                            st.markdown(f"- **🧭 Camino a Explorar:** {fa.get('camino_exploracion', '')}")
 
                 sub_aed, sub_zr, sub_oos = st.tabs([
-                    "📊 Tablas AED (IBS y RSI2 en IS)",
+                    "📊 Física del Precio (AED Neutral IS)",
                     "🏔️ Rejilla de Zonas Robustas",
-                    "🔐 Bóveda Out-of-Sample (30% Ciego)"
+                    "🔐 Bóveda Out-of-Sample (Ciega)"
                 ])
 
                 with sub_aed:
                     if aed_res.get("valido"):
-                        ca1, ca2 = st.columns(2)
-                        with ca1:
-                            st.markdown("**Retorno Siguiente Vela por Quintil IBS (In-Sample)**")
-                            if not aed_res["tabla_ibs"].empty:
-                                st.dataframe(aed_res["tabla_ibs"], use_container_width=True)
-                        with ca2:
-                            st.markdown("**Retorno a 3 Velas por Tramo RSI(2) (In-Sample)**")
-                            st.dataframe(aed_res["tabla_rsi"], use_container_width=True)
+                        if "tabla_horizontes" in aed_res and aed_res["tabla_horizontes"] is not None:
+                            st.markdown("**Retornos, Probabilidad Alcista y Autocorrelación por Horizonte (Solo In-Sample)**")
+                            st.dataframe(aed_res["tabla_horizontes"], use_container_width=True)
+                        elif "tabla_ibs" in aed_res and not aed_res["tabla_ibs"].empty:
+                            st.dataframe(aed_res["tabla_ibs"], use_container_width=True)
 
                 with sub_zr:
                     st.markdown(f"**Estabilidad Paramétrica:** {zr_res['veredicto']} (PF medio vecinos: `{zr_res['pf_medio']}`)")
