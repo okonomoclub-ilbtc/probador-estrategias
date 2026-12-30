@@ -903,27 +903,55 @@ with tab1:
                             st.rerun()
                     else:
                         st.success("🔓 Bóveda Out-of-Sample abierta bajo autorización explícita del usuario.")
-                        oos_aed = ejecutar_aed_insample(boveda_info["df_oos"])
+                        oos_aed = ejecutar_aed_insample(boveda_info["df_oos"], asset_class=asset_class)
                         if oos_aed.get("valido"):
                             oa1, oa2, oa3 = st.columns(3)
                             oa1.metric("Barras Ciegas OOS", f"{oos_aed['barras_is']}")
                             oa2.metric("Autocorrelación OOS", f"{oos_aed['autocorr_1']}")
                             oa3.metric("Volatilidad Anual OOS", f"{oos_aed['volatilidad_anual_pct']}%")
 
+            # Aislamiento estricto: la auditoria principal corre SOLO sobre el tramo In-Sample (Boveda OOS sellada)
+            from dataclasses import replace as _dc_replace
+            df_is_aligned = df.loc[df.index.tz_localize(None) <= boveda_info["df_is"].index[-1]] if getattr(df.index, "tz", None) is not None else df.loc[df.index <= boveda_info["df_is"].index[-1]]
+            if len(df_is_aligned) < 60:
+                df_is_aligned = df.copy()
+            ingestion_is = _dc_replace(
+                ingestion,
+                df=df_is_aligned,
+                rows=len(df_is_aligned),
+                start_utc=str(df_is_aligned.index[0]),
+                end_utc=str(df_is_aligned.index[-1]),
+                span_years=round(len(df_is_aligned) / (365.25 if "Cripto" in asset_class else 252.0), 2),
+            )
+
             if strategy_name == "Personalizada (Escribir regla)":
                 strategy_fn = custom_rule_strategy
+                # Extraer primer parametro numerico del texto (ej. 50 en Close > SMA(50) o 20 en ruptura de 20)
+                m_num = re.search(r'(?<!\d)(\d+)(?!\d)', str(effective_strategy_kwargs.get("rule_text", "")))
+                if m_num:
+                    base_txt_p = float(int(m_num.group(1)))
+                    effective_strategy_kwargs["text_param"] = base_txt_p
+                    robust_param1 = ("text_param", base_txt_p)
+                    robust_param2 = ("text_param", base_txt_p)
+                    p_low = max(2, int(round(base_txt_p * 0.8)))
+                    p_high = max(p_low + 2, int(round(base_txt_p * 1.2)))
+                    param_grid = {"text_param": [p_low, int(base_txt_p), p_high]}
+                else:
+                    param_items = [item for item in effective_strategy_kwargs.items() if not isinstance(item[1], (str, bool)) and item[0] not in ("rule_text", "custom_name", "seed") and float(item[1]) > 0]
+                    robust_param1 = param_items[0] if param_items else ("text_param", 0.0)
+                    robust_param2 = param_items[1] if len(param_items) > 1 else robust_param1
+                    param_grid = build_param_grid(effective_strategy_kwargs)
             else:
                 strategy_fn = STRATEGY_MAP.get(strategy_name, macro_trend_momentum)
+                param_items = [item for item in strategy_kwargs.items() if not isinstance(item[1], (str, bool)) and item[0] not in ("rule_text", "custom_name", "seed")]
+                robust_param1 = param_items[0] if param_items else ("rsi_thresh", 30.0)
+                robust_param2 = param_items[1] if len(param_items) > 1 else robust_param1
+                param_grid = build_param_grid(strategy_kwargs)
 
-            param_items = [item for item in strategy_kwargs.items() if not isinstance(item[1], (str, bool)) and item[0] not in ("rule_text", "custom_name", "seed")]
-            robust_param1 = param_items[0] if param_items else ("rsi_thresh", 30.0)
-            robust_param2 = param_items[1] if len(param_items) > 1 else robust_param1
-            param_grid = build_param_grid(strategy_kwargs)
-
-            with st.spinner("Ejecutando batería de tortura estadística (WFA, Robustez, Mono, CPCV, CPS, Hurst, OU, DSR)..."):
+            with st.spinner("Ejecutando batería de tortura estadística solo en In-Sample (WFA, Robustez, Mono, CPCV, CPS, Hurst, OU, DSR)..."):
                 try:
                     audit_result = run_institutional_audit(
-                        ingestion=ingestion,
+                        ingestion=ingestion_is,
                         strategy_fn=strategy_fn,
                         strategy_kwargs=effective_strategy_kwargs,
                         param_grid=param_grid,
@@ -952,9 +980,9 @@ with tab1:
                     st.error(f"❌ Error en auditoría: {e}\n```python\n{tb_str}\n```")
                     st.stop()
 
-            # Cálculo de Max Drawdown y recalibración de DSR con ensayos efectivos (penalizados si hubo retest)
+            # Evaluacion causal sobre tramo In-Sample (Boveda OOS permanece intacta hasta autorizacion)
             try:
-                bt_diag = strategy_fn(df, **effective_strategy_kwargs, slippage_bps=ingestion.slippage_bps, commission_bps=ingestion.commission_bps)
+                bt_diag = strategy_fn(df_is_aligned, **effective_strategy_kwargs, slippage_bps=ingestion.slippage_bps, commission_bps=ingestion.commission_bps)
                 eq_diag = bt_diag.equity_curve
                 roll_max_diag = eq_diag.cummax()
                 dd_diag = ((eq_diag - roll_max_diag) / roll_max_diag) * 100.0
@@ -962,7 +990,41 @@ with tab1:
             except Exception:
                 max_dd_val = 0.0
 
-            dsr = deflated_sharpe_ratio(bt_diag.net_returns if 'bt_diag' in locals() else df["close"].pct_change().dropna(), n_trials=effective_n_trials, annualization=annualization)
+            dsr = deflated_sharpe_ratio(bt_diag.net_returns if 'bt_diag' in locals() else df_is_aligned["close"].pct_change().dropna(), n_trials=effective_n_trials, annualization=annualization)
+
+            # Curva de Equidad Visual Comparativa (In-Sample vs Boveda OOS Sellada)
+            if 'bt_diag' in locals() and len(bt_diag.equity_curve) > 5:
+                with st.expander("📈 Curva de Equidad & Drawdown Underwater (In-Sample vs. Bóveda OOS)", expanded=True):
+                    corte_str = str(boveda_info["fecha_corte"])
+                    if not st.session_state.get("boveda_oos_abierta", False):
+                        st.caption(f"Mostrando exclusivamente el tramo **In-Sample** (hasta `{corte_str}`). La **Bóveda OOS** ({boveda_info['barras_oos']} barras) permanece oculta y sellada hasta que autorices su apertura.")
+                        chart_df = pd.DataFrame({
+                            "Equidad In-Sample (Base 1.0)": bt_diag.equity_curve / float(bt_diag.equity_curve.iloc[0]),
+                        })
+                        st.line_chart(chart_df, use_container_width=True)
+                    else:
+                        bt_full_vis = strategy_fn(df, **effective_strategy_kwargs, slippage_bps=ingestion.slippage_bps, commission_bps=ingestion.commission_bps)
+                        eq_full_norm = bt_full_vis.equity_curve / float(bt_full_vis.equity_curve.iloc[0])
+                        idx_naive = eq_full_norm.index.tz_localize(None) if getattr(eq_full_norm.index, "tz", None) is not None else eq_full_norm.index
+                        is_mask = idx_naive <= boveda_info["df_is"].index[-1]
+                        chart_df = pd.DataFrame({
+                            "Tramo In-Sample": eq_full_norm.where(is_mask),
+                            "Bóveda Out-of-Sample (Ciega)": eq_full_norm.where(~is_mask),
+                        })
+                        st.line_chart(chart_df, use_container_width=True)
+                        # Metricas reales fuera de muestra (OOS)
+                        r_oos_net = bt_full_vis.net_returns[~is_mask].dropna()
+                        if len(r_oos_net) > 5 and r_oos_net.std() > 0:
+                            sr_oos = float((r_oos_net.mean() / r_oos_net.std()) * (annualization ** 0.5))
+                            gan_oos = float(r_oos_net[r_oos_net > 0].sum())
+                            per_oos = float(-r_oos_net[r_oos_net < 0].sum())
+                            pf_oos = gan_oos / per_oos if per_oos > 0 else 0.0
+                            eq_oos_only = (1.0 + r_oos_net).cumprod()
+                            dd_oos_pct = abs(float(((eq_oos_only / eq_oos_only.cummax()) - 1.0).min() * 100.0))
+                            oc1, oc2, oc3 = st.columns(3)
+                            oc1.metric("Sharpe Neto OOS (Ciego)", f"{sr_oos:.2f}")
+                            oc2.metric("Profit Factor OOS", f"{pf_oos:.2f}")
+                            oc3.metric("Max Drawdown OOS", f"{dd_oos_pct:.2f}%")
             monkey = audit_result.get("monkey_test", {})
             hurst = audit_result.get("hurst", {})
             ou = audit_result.get("ornstein_uhlenbeck", {})

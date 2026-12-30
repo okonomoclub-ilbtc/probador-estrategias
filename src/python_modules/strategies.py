@@ -693,6 +693,7 @@ def custom_rule_strategy(
     rsi_period: int = 14,
     sma_trend: int = 0,
     sma_exit: int = 0,
+    text_param: float = 0.0,
     slippage_bps: Optional[float] = None,
     commission_bps: Optional[float] = None,
     extra_latency_bars: int = 0,
@@ -710,7 +711,11 @@ def custom_rule_strategy(
     low = data["low"].astype(float).copy()
     volume = data["volume"].astype(float).copy() if "volume" in data.columns else pd.Series(1.0, index=data.index, copy=True)
 
-    rule_lower = (rule_text or "").lower().strip()
+    rule_eff = rule_text or ""
+    tp_val = _safe_float(text_param, 0.0)
+    if tp_val > 0 and rule_eff:
+        rule_eff = re.sub(r'(?<!\d)(\d+)(?!\d)', lambda m: str(max(1, int(round(tp_val)))), rule_eff, count=1)
+    rule_lower = rule_eff.lower().strip()
     long_conditions = []
     es_regla_puntual_1barra = False
     hold_bars = 0
