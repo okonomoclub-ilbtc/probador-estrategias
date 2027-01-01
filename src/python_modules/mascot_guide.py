@@ -118,7 +118,7 @@ def render_dog_guide(state: str = "guia_inicio", title: str = "", message: str =
         badge = "ALERTA DE RIGOR" if is_fail else "DICTAMEN CUANTITATIVO"
     else:
         accent = "#10b981"
-        badge = "COPILOTO EDGE-VALIDATOR"
+        badge = "BAYES · TU GUÍA SISTEMÁTICO"
 
     img_uri = _build_frenchie_svg(state=state, accent=accent, is_fail=is_fail)
 

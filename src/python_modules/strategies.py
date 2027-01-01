@@ -568,6 +568,39 @@ def curve_fitted_trap(
     signals = signals.where(~short_cond, -1.0)
     signals.iloc[: max(s_len, r_len) + 1] = 0.0
 
+    # Extraer Stop Loss %, Take Profit % y Apalancamiento si fueron declarados en lenguaje natural
+    m_sl_pct = re.search(r'(?:stop\s*loss|sl)\s*(?:de|:)?\s*(\d+(?:\.\d+)?)\s*%', rule_lower)
+    m_tp_pct = re.search(r'(?:take\s*profit|tp|objetivo)\s*(?:de|:)?\s*(\d+(?:\.\d+)?)\s*%', rule_lower)
+    m_lev = re.search(r'(?:apalancamiento|leverage)\s*(?:de|:)?\s*(\d+(?:\.\d+)?)\s*x?', rule_lower)
+    sl_pct_val = float(m_sl_pct.group(1)) / 100.0 if m_sl_pct else 0.0
+    tp_pct_val = float(m_tp_pct.group(1)) / 100.0 if m_tp_pct else 0.0
+    lev_val = min(10.0, max(0.1, float(m_lev.group(1)))) if m_lev else 1.0
+
+    if sl_pct_val > 0 or tp_pct_val > 0:
+        sig_arr = signals.to_numpy(copy=True)
+        c_arr = close.to_numpy(copy=True)
+        h_arr = high.to_numpy(copy=True)
+        l_arr = low.to_numpy(copy=True)
+        in_tr = False
+        entry_px = 0.0
+        for i in range(len(sig_arr)):
+            if not in_tr:
+                if sig_arr[i] > 0:
+                    in_tr = True
+                    entry_px = c_arr[i]
+            else:
+                hit_sl = (sl_pct_val > 0) and (l_arr[i] <= entry_px * (1.0 - sl_pct_val))
+                hit_tp = (tp_pct_val > 0) and (h_arr[i] >= entry_px * (1.0 + tp_pct_val))
+                if hit_sl or hit_tp or sig_arr[i] <= 0:
+                    sig_arr[i] = 0.0
+                    in_tr = False
+                else:
+                    sig_arr[i] = 1.0
+        signals = pd.Series(sig_arr, index=data.index, dtype=float, copy=True)
+
+    if lev_val != 1.0:
+        signals = signals * lev_val
+
     return backtest_next_open(
         df=data,
         raw_signals=signals,
@@ -877,6 +910,48 @@ def custom_rule_strategy(
         tr = pd.concat([(high - low), (high - close.shift(1)).abs(), (low - close.shift(1)).abs()], axis=1).max(axis=1)
         atr14 = tr.rolling(14, min_periods=14).mean()
         long_conditions.append((close > (close.shift(1) + 1.5 * atr14)).fillna(False))
+
+    # --- TRADUCTOR DE LENGUAJE NATURAL COTIDIANO (Frases completas en espanol) ---
+    # 1. Cruce dorado o medias en lenguaje normal: "media (movil) de 50 cruce arriba/encima/mayor de (la de) 200"
+    m_nat_cross = re.search(
+        r'(?:media(?:\s+m[oó]vil)?|sma|ema)\s*(?:de\s*)?(\d+)\s*(?:cruce\s+(?:por\s+)?(?:arriba|encima)|>|mayor\s+(?:que|a)|super[ae]\s+(?:a)?)\s*(?:de\s+|a\s+)?(?:la\s+(?:media\s+)?(?:de\s+)?)?(?:sma|ema)?\s*\(?(\d+)\)?',
+        rule_lower
+    )
+    if m_nat_cross and not re.search(r'(sma|ema)\s*\(\s*\d+\s*\)\s*(<=|>=|<|>)\s*(sma|ema)\s*\(\s*\d+\s*\)', rule_lower):
+        p1_nat = _safe_pos_int(m_nat_cross.group(1), "media rapida")
+        p2_nat = _safe_pos_int(m_nat_cross.group(2), "media lenta")
+        is_ema = "ema" in m_nat_cross.group(0)
+        s1_nat = close.ewm(span=p1_nat, min_periods=p1_nat, adjust=False).mean() if is_ema else close.rolling(p1_nat, min_periods=p1_nat).mean()
+        s2_nat = close.ewm(span=p2_nat, min_periods=p2_nat, adjust=False).mean() if is_ema else close.rolling(p2_nat, min_periods=p2_nat).mean()
+        long_conditions.append((s1_nat > s2_nat).fillna(False))
+    elif any(k in rule_lower for k in ["cruce dorado", "golden cross"]):
+        s50 = close.rolling(50, min_periods=50).mean()
+        s200 = close.rolling(200, min_periods=200).mean()
+        long_conditions.append((s50 > s200).fillna(False))
+
+    # 2. Precio por encima de media movil en lenguaje natural: "precio/cierre arriba/encima/mayor de media de 50"
+    m_nat_price_ma = re.search(
+        r'(?:precio|cierre|close)\s*(?:cierre\s+)?(?:por\s+)?(?:arriba|encima|mayor|sobre)\s*(?:de\s+|a\s+)?(?:la\s+)?(?:media(?:\s+m[oó]vil)?|sma|ema)\s*(?:de\s*)?(\d+)',
+        rule_lower
+    )
+    if m_nat_price_ma and not re.search(r'(?:close|precio|cierre)\s*(<=|>=|<|>)\s*(?:sma|ema)\s*\(', rule_lower):
+        p_ma = _safe_pos_int(m_nat_price_ma.group(1), "media movil")
+        ma_ser = close.ewm(span=p_ma, min_periods=p_ma, adjust=False).mean() if "ema" in m_nat_price_ma.group(0) else close.rolling(p_ma, min_periods=p_ma).mean()
+        long_conditions.append((close > ma_ser).fillna(False))
+
+    # 3. RSI en lenguaje natural: "rsi (de 14) menor/debajo/bajo 30"
+    m_nat_rsi = re.search(
+        r'rsi\s*(?:de\s*)?(\d*)\s*(?:por\s+)?(?:debajo|bajo|menor)\s*(?:de\s+|a\s+|que\s+)?(\d+(?:\.\d+)?)',
+        rule_lower
+    )
+    if m_nat_rsi and not re.search(r'\brsi\s*\(?\s*\d*\s*\)?\s*(<=|>=|<|>)\s*\d+', rule_lower):
+        ep_r = _safe_pos_int(m_nat_rsi.group(1), "rsi") if m_nat_rsi.group(1) else 14
+        thr_r = float(m_nat_rsi.group(2))
+        delta_r = close.diff()
+        g_r = delta_r.clip(lower=0.0).ewm(alpha=1.0 / ep_r, min_periods=ep_r, adjust=False).mean()
+        l_r = (-delta_r.clip(upper=0.0)).ewm(alpha=1.0 / ep_r, min_periods=ep_r, adjust=False).mean()
+        rsi_nat = 100.0 - (100.0 / (1.0 + (g_r / l_r.replace(0, np.nan))))
+        long_conditions.append((rsi_nat < thr_r).fillna(False))
 
     # --- INDICADORES EXPLICITOS (Solo cuando el usuario los escribe o activa) ---
     for m_sma in re.finditer(r'(?:close|precio|cierre)\s*(<=|>=|<|>)\s*sma\s*\(\s*(\d+)\s*\)', rule_lower):

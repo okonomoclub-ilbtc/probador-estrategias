@@ -452,8 +452,25 @@ with st.sidebar.container():
         strategy_kwargs["sma_trend_period"] = st.sidebar.number_input("SMA Tendencia", 50, 300, 200, 1, key="connors_sma_trend")
         strategy_kwargs["sma_exit_period"] = st.sidebar.number_input("SMA Salida", 2, 20, 5, 1, key="connors_sma_exit")
     elif strategy_name == "Personalizada (Escribir regla)":
-        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia Custom", value="Mi Estrategia Custom", key="custom_name_input")
-        custom_rule_text = st.sidebar.text_area("Regla en Lenguaje Natural", value="Close > SMA(50)", key="custom_rule_input")
+        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia Custom", value="Cruce Dorado SMA 50/200", key="custom_name_input")
+        plantilla_6 = (
+            "Entrada: Comprar cuando media movil de 50 cruce arriba de media de 200.\n"
+            "Salida: Cerrar cuando media movil de 50 cruce abajo de 200.\n"
+            "Capital: 10000 USD.\n"
+            "Apalancamiento: 1x.\n"
+            "Stop Loss: 3% desde entrada.\n"
+            "Take Profit: 6% (ratio 2:1)."
+        )
+        if st.sidebar.button("📋 Cargar Plantilla de 6 Pilares (Entrada, Salida, Capital, Apalancamiento, SL y TP)", key="btn_load_6pillars"):
+            st.session_state["custom_rule_input"] = plantilla_6
+        custom_rule_text = st.sidebar.text_area(
+            "Regla en Lenguaje Natural (6 Pilares)",
+            value=plantilla_6,
+            height=165,
+            key="custom_rule_input",
+            help="Describe en español normal: Entrada, Salida, Capital, Apalancamiento, Stop Loss (%) y Take Profit (%)."
+        )
+        st.sidebar.caption("💡 **Guía de Bayes:** Un algoritmo necesita reglas objetivas (Entrada, Salida, Capital, Apalancamiento, SL y TP) para medir si tienes ventaja real sin emociones.")
         strategy_kwargs["rule_text"] = custom_rule_text
         strategy_kwargs["custom_name"] = custom_strategy_name
         strategy_kwargs["rsi_thresh"] = st.sidebar.number_input("RSI Threshold Custom (0 = Desactivado)", min_value=0.0, max_value=50.0, value=0.0, step=1.0, key="custom_rsi_thresh")
@@ -854,7 +871,7 @@ with tab1:
 
             render_dog_guide(
                 "guia_inicio",
-                "¡Hola! Soy tu Guardián Estadístico",
+                "¡Hola! Soy Bayes, tu Guía Sistemático",
                 "Escribe tu regla en español normal en la barra lateral (sin filtros ocultos) o sube tu CSV. Yo vigilaré que no haya sobreajuste antes de abrir la Bóveda OOS."
             )
             # --- LABORATORIO CIENTIFICO INTEGRADO (AED IN-SAMPLE · BOVEDA OOS · ANTI LOOK-AHEAD · MESETA) ---
@@ -1076,6 +1093,17 @@ with tab1:
                     "Modelo Temporal": "Cero Look-Ahead Bias: Generación al cierre (t), ejecución en apertura siguiente (t+1)",
                     "Gestión de Riesgo": f"Capital: ${account_capital:,.2f} | Riesgo por trade: {risk_pct_trade}% | Fricciones: Comisión y Slippage reales"
                 }
+                if strategy_name == "Personalizada (Escribir regla)":
+                    _rl = custom_rule_text.lower()
+                    _m_cap = re.search(r'capital\s*(?:de|:)?\s*\$?\s*([\d,\.]+)', _rl)
+                    _m_lev = re.search(r'(?:apalancamiento|leverage)\s*(?:de|:)?\s*(\d+(?:\.\d+)?)\s*x?', _rl)
+                    _m_sl = re.search(r'(?:stop\s*loss|sl)\s*(?:de|:)?\s*(\d+(?:\.\d+)?)\s*%', _rl)
+                    _m_tp = re.search(r'(?:take\s*profit|tp|objetivo)\s*(?:de|:)?\s*(\d+(?:\.\d+)?)\s*%', _rl)
+                    st.markdown("#### 🐶 Traducción de Bayes (Los 6 Pilares Detectados en tu Texto)")
+                    p_c1, p_c2, p_c3 = st.columns(3)
+                    p_c1.metric("Capital Declarado", f"${float(_m_cap.group(1).replace(',','')):,.0f}" if _m_cap else f"${account_capital:,.0f}")
+                    p_c2.metric("Apalancamiento", f"{_m_lev.group(1)}x" if _m_lev else "1.0x (Spot/Base)")
+                    p_c3.metric("Gestión SL / TP", f"SL {_m_sl.group(1)}% / TP {_m_tp.group(1)}%" if (_m_sl or _m_tp) else "Por señal de salida")
                 st.json(core_logic_display)
 
             st.markdown("---")
