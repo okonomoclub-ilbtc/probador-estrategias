@@ -1094,16 +1094,21 @@ with tab1:
                     "Gestión de Riesgo": f"Capital: ${account_capital:,.2f} | Riesgo por trade: {risk_pct_trade}% | Fricciones: Comisión y Slippage reales"
                 }
                 if strategy_name == "Personalizada (Escribir regla)":
-                    _rl = custom_rule_text.lower()
-                    _m_cap = re.search(r'capital\s*(?:de|:)?\s*\$?\s*([\d,\.]+)', _rl)
-                    _m_lev = re.search(r'(?:apalancamiento|leverage)\s*(?:de|:)?\s*(\d+(?:\.\d+)?)\s*x?', _rl)
-                    _m_sl = re.search(r'(?:stop\s*loss|sl)\s*(?:de|:)?\s*(\d+(?:\.\d+)?)\s*%', _rl)
-                    _m_tp = re.search(r'(?:take\s*profit|tp|objetivo)\s*(?:de|:)?\s*(\d+(?:\.\d+)?)\s*%', _rl)
-                    st.markdown("#### 🐶 Traducción de Bayes (Los 6 Pilares Detectados en tu Texto)")
-                    p_c1, p_c2, p_c3 = st.columns(3)
-                    p_c1.metric("Capital Declarado", f"${float(_m_cap.group(1).replace(',','')):,.0f}" if _m_cap else f"${account_capital:,.0f}")
-                    p_c2.metric("Apalancamiento", f"{_m_lev.group(1)}x" if _m_lev else "1.0x (Spot/Base)")
-                    p_c3.metric("Gestión SL / TP", f"SL {_m_sl.group(1)}% / TP {_m_tp.group(1)}%" if (_m_sl or _m_tp) else "Por señal de salida")
+                    from nlp_rule_parser import extract_natural_signals
+                    _, _det_labels, _meta_nlp = extract_natural_signals(df_is_aligned, custom_rule_text)
+                    st.markdown("#### 🐶 Traducción de Bayes (Bloques Extraídos de tu Lenguaje Natural)")
+                    p_c1, p_c2, p_c3, p_c4 = st.columns(4)
+                    p_c1.metric("Reglas Objetivas", ", ".join(_det_labels) if _det_labels else "Primitiva directa")
+                    p_c2.metric("Capital Declarado", f"${_meta_nlp['capital_usd']:,.0f}")
+                    p_c3.metric("Apalancamiento", f"{_meta_nlp['apalancamiento']}x")
+                    p_c4.metric(
+                        "Gestión SL / TP",
+                        f"SL {_meta_nlp['sl_pct']*100:.1f}% / TP {_meta_nlp['tp_pct']*100:.1f}%"
+                        if (_meta_nlp['sl_pct'] > 0 or _meta_nlp['tp_pct'] > 0)
+                        else "Por señal de salida"
+                    )
+                    for _adv in _meta_nlp.get("advertencias", []):
+                        st.warning(f"🐶 **Nota de Bayes:** {_adv}")
                 st.json(core_logic_display)
 
             st.markdown("---")
