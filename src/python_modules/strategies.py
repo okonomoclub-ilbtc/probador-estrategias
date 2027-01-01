@@ -914,7 +914,7 @@ def custom_rule_strategy(
     # --- TRADUCTOR DE LENGUAJE NATURAL COTIDIANO (Frases completas en espanol) ---
     # 1. Cruce dorado o medias en lenguaje normal: "media (movil) de 50 cruce arriba/encima/mayor de (la de) 200"
     m_nat_cross = re.search(
-        r'(?:media(?:\s+m[oó]vil)?|sma|ema)\s*(?:de\s*)?(\d+)\s*(?:cruce\s+(?:por\s+)?(?:arriba|encima)|>|mayor\s+(?:que|a)|super[ae]\s+(?:a)?)\s*(?:de\s+|a\s+)?(?:la\s+(?:media\s+)?(?:de\s+)?)?(?:sma|ema)?\s*\(?(\d+)\)?',
+        r'(?:media(?:\s+m[oó]vil)?|sma|ema)\s*(?:de\s*)?(\d+)\s*(?:cruce\s+(?:por\s+)?(?:arriba|encima)|>|mayor\s+(?:que|a)|super[ae]\s+(?:a)?)\s*(?:de\s+|a\s+)?(?:la\s+)?(?:media(?:\s+m[oó]vil)?\s*)?(?:de\s*)?(?:sma|ema)?\s*\(?(\d+)\)?',
         rule_lower
     )
     if m_nat_cross and not re.search(r'(sma|ema)\s*\(\s*\d+\s*\)\s*(<=|>=|<|>)\s*(sma|ema)\s*\(\s*\d+\s*\)', rule_lower):
