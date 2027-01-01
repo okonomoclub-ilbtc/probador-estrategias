@@ -749,6 +749,13 @@ def custom_rule_strategy(
     if tp_val > 0 and rule_eff:
         rule_eff = re.sub(r'(?<!\d)(\d+)(?!\d)', lambda m: str(max(1, int(round(tp_val)))), rule_eff, count=1)
     rule_lower = rule_eff.lower().strip()
+    try:
+        from nlp_rule_parser import extract_natural_signals
+        _nat_conds, _, _ = extract_natural_signals(data, rule_eff)
+        if _nat_conds:
+            long_conditions.extend(_nat_conds)
+    except Exception:
+        pass
     long_conditions = []
     es_regla_puntual_1barra = False
     hold_bars = 0
