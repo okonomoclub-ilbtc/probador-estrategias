@@ -37,7 +37,7 @@ def parse_natural_strategy_block(raw_text: str) -> Dict[str, Any]:
     entrada_txt = m_ent.group(1).strip() if m_ent else low
     salida_txt = m_sal.group(1).strip() if m_sal else ""
 
-    m_cap = re.search(r'capital\s*(?:inicial|de|cuenta)?\s*[:\-]?\s*\$?\s*([\d,\.]+)', low)
+    m_cap = re.search(r'capital\s*(?:inicial|de|cuenta)?\s*[:\-]?\s*\$?\s*([\d,\.]+)\s*\$?', low)
     capital_usd = float(m_cap.group(1).replace(",", "")) if m_cap else 10000.0
 
     m_lev = re.search(r'(?:apalancamiento|leverage)\s*(?:de)?\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*x?', low)
@@ -95,9 +95,9 @@ def extract_natural_signals(df: pd.DataFrame, raw_text: str) -> Tuple[List[pd.Se
     conds: List[pd.Series] = []
     detected_labels: List[str] = []
 
-    # 1. Cruce de medias en cualquier redaccion natural ("media de 50 cruce arriba de 200", "ema 9 por encima de ema 21")
+    # 1. Cruce de medias en cualquier redaccion natural (soporta "media movil sma de 50 cruce arriba de media movil sma de 200", etc.)
     for m in re.finditer(
-        r'(?:media(?:\s+movil)?|sma|ema)\s*(?:de\s*)?(\d+)\s*(?:cruce\s+(?:por\s+)?(?:arriba|encima)|por\s+encima|arriba|sobre|>|mayor\s+(?:que|a)|super[ae]\s*(?:a)?)\s*(?:de\s+|a\s+)?(?:la\s+)?(?:media(?:\s+movil)?\s*)?(?:de\s*)?(?:sma|ema)?\s*\(?(\d+)\)?',
+        r'(?:(?:media(?:\s+movil)?\s*)?(?:sma|ema)|media(?:\s+movil)?)\s*(?:de\s*)?\(?(\d+)\)?\s*(?:cruce\s+(?:por\s+)?(?:arriba|encima)|por\s+encima|arriba|sobre|>|mayor\s+(?:que|a)|super[ae]\s*(?:a)?)\s*(?:de\s+|a\s+)?(?:la\s+)?(?:(?:media(?:\s+movil)?\s*)?(?:sma|ema)|media(?:\s+movil)?)?\s*(?:de\s*)?\(?(\d+)\)?',
         low
     ):
         p1, p2 = int(m.group(1)), int(m.group(2))

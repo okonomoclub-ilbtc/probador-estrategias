@@ -833,7 +833,11 @@ with tab1:
            - **Qué significa BEST (Break-Even Slippage Tolerance):** Los *basis points* (bps) máximos de deslizamiento y spread extra que soporta la estrategia antes de que su esperanza matemática caiga a cero (🟢 > 15 bps robusto, 🟡 5–15 bps sensible, 🔴 < 5 bps frágil).
         """)
 
-    if not run_audit:
+    if run_audit:
+        st.session_state["run_audit_active"] = True
+        st.session_state["boveda_oos_abierta"] = False
+
+    if not st.session_state.get("run_audit_active", False):
         render_dog_guide(
             "guia_inicio",
             "¡Hola! Soy Bayes, tu Guía Sistemático",
@@ -860,11 +864,12 @@ with tab1:
 
             with st.expander("📋 Ficha de Trazabilidad de Datos", expanded=True):
                 ingestion.print_banner()
-                col1, col2, col3, col4 = st.columns(4)
-                col1.metric("Proveedor", ingestion.provider_used)
-                col2.metric("Velas cerradas", f"{ingestion.rows:,}")
-                col3.metric("Rango temporal", f"{ingestion.span_years:.2f} años")
-                col4.metric("≥ 5 años", "✅ VERIFICADO" if ingestion.is_min_span_valid else "⚠️ INSUFICIENTE")
+                st.markdown(
+                    f"**Proveedor:** `{ingestion.provider_used}` · "
+                    f"**Velas cerradas:** `{ingestion.rows:,}` · "
+                    f"**Rango temporal:** `{ingestion.span_years:.2f} años` · "
+                    f"**Requisito ≥ 5 años:** {'\u2705 VERIFICADO' if ingestion.is_min_span_valid else '\u26A0\uFE0F INSUFICIENTE'}"
+                )
                 st.caption(f"UTC: {ingestion.start_utc} → {ingestion.end_utc} | Costos: {ingestion.commission_bps:.1f} bps comm + {ingestion.slippage_bps:.1f} bps slip")
 
             render_dog_guide(
@@ -888,7 +893,11 @@ with tab1:
                         st.session_state["boveda_oos_abierta"] = True
                         st.rerun()
                 else:
-                    st.success("🔓 Caja Fuerte Out-of-Sample abierta bajo autorización explícita del usuario.")
+                    render_dog_guide(
+                        "analizando",
+                        "\U0001F513 Abriendo la Caja Fuerte con Datos Ciegos (Out-of-Sample)...",
+                        "¡Espera! Se está abriendo la Caja Fuerte con los datos ciegos (OOS) para validar tu estrategia y se le está pasando todo el algoritmo de tortura estadística para blindar tu estrategia antes de arriesgar tu dinero."
+                    )
 
             # Aislamiento estricto: la auditoria principal corre SOLO sobre el tramo In-Sample (Boveda OOS sellada)
             from dataclasses import replace as _dc_replace
@@ -994,6 +1003,40 @@ with tab1:
                             "Caja Fuerte Out-of-Sample (Ciega)": eq_full_norm.where(~is_mask),
                         })
                         st.line_chart(chart_df, use_container_width=True)
+
+                        df_oos_aligned = df.loc[_idx_df_naive > _corte_is_naive]
+                        if len(df_oos_aligned) >= 30:
+                            with st.spinner("Ejecutando algoritmo completo de tortura sobre los datos ciegos de la Caja Fuerte OOS..."):
+                                ingestion_oos = _dc_replace(
+                                    ingestion,
+                                    df=df_oos_aligned,
+                                    rows=len(df_oos_aligned),
+                                    start_utc=str(df_oos_aligned.index[0]),
+                                    end_utc=str(df_oos_aligned.index[-1]),
+                                    span_years=round(len(df_oos_aligned) / (365.25 if "Cripto" in asset_class else 252.0), 2),
+                                )
+                                audit_oos = run_institutional_audit(
+                                    ingestion=ingestion_oos,
+                                    strategy_fn=strategy_fn,
+                                    strategy_kwargs=effective_strategy_kwargs,
+                                    param_grid=param_grid,
+                                    robust_param1=robust_param1,
+                                    robust_param2=robust_param2,
+                                )
+                                st.markdown("### \U0001F513 Dictamen Final en Caja Fuerte Out-of-Sample (Datos Ciegos Nunca Vistos)")
+                                render_dog_guide(
+                                    "veredicto",
+                                    f"Veredicto en Caja Fuerte OOS: {audit_oos.final_verdict}",
+                                    f"Tu estrategia fue sometida a los datos ciegos OOS ({len(df_oos_aligned)} velas) y a toda la batería de tortura (Test del Mono, Walk-Forward, Hurst y DSR) antes de arriesgar capital real."
+                                )
+                                st.markdown(
+                                    f"**Veredicto OOS:** `{audit_oos.final_verdict}`  |  "
+                                    f"**Sharpe OOS:** `{audit_oos.sharpe_ratio:.2f}`  |  "
+                                    f"**Profit Factor OOS:** `{audit_oos.profit_factor:.2f}`  |  "
+                                    f"**Max Drawdown OOS:** `{audit_oos.max_drawdown_pct:.2f}%`  |  "
+                                    f"**Test del Mono OOS (p-value):** `{audit_oos.monkey_p_value:.4f}`  |  "
+                                    f"**Walk-Forward OOS:** `{audit_oos.wfa_efficiency:.2f}`"
+                                )
                         # Metricas reales fuera de muestra (OOS)
                         r_oos_net = bt_full_vis.net_returns[~is_mask].dropna()
                         if len(r_oos_net) > 5 and r_oos_net.std() > 0:
@@ -1054,15 +1097,17 @@ with tab1:
                     from nlp_rule_parser import extract_natural_signals
                     _, _det_labels, _meta_nlp = extract_natural_signals(df_is_aligned, custom_rule_text)
                     st.markdown("#### 🐶 Traducción de Bayes (Bloques Extraídos de tu Lenguaje Natural)")
-                    p_c1, p_c2, p_c3, p_c4 = st.columns(4)
-                    p_c1.metric("Reglas Objetivas", ", ".join(_det_labels) if _det_labels else "Primitiva directa")
-                    p_c2.metric("Capital Declarado", f"${_meta_nlp['capital_usd']:,.0f}")
-                    p_c3.metric("Apalancamiento", f"{_meta_nlp['apalancamiento']}x")
-                    p_c4.metric(
-                        "Gestión SL / TP",
-                        f"SL {_meta_nlp['sl_pct']*100:.1f}% / TP {_meta_nlp['tp_pct']*100:.1f}%"
+                    _reglas_str = ", ".join(_det_labels) if _det_labels else "Primitiva directa"
+                    _sl_tp_str = (
+                        f"Stop Loss {_meta_nlp['sl_pct']*100:.1f}% / Take Profit {_meta_nlp['tp_pct']*100:.1f}%"
                         if (_meta_nlp['sl_pct'] > 0 or _meta_nlp['tp_pct'] > 0)
                         else "Por señal de salida"
+                    )
+                    st.info(
+                        f"**Reglas Objetivas Detectadas:** `{_reglas_str}`  |  "
+                        f"**Capital Declarado:** `${_meta_nlp['capital_usd']:,.0f}`  |  "
+                        f"**Apalancamiento:** `{_meta_nlp['apalancamiento']}x`  |  "
+                        f"**Gestión de Riesgo:** `{_sl_tp_str}`"
                     )
                     for _adv in _meta_nlp.get("advertencias", []):
                         st.warning(f"🐶 **Nota de Bayes:** {_adv}")
