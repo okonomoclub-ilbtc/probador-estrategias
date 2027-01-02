@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import csv
+import re
 #!/usr/bin/env python3
 """
 app_probador.py - Interfaz No-Code Streamlit para Auditoría Cuantitativa Institucional
@@ -391,7 +392,7 @@ else:
     asset_class = "Equities"
 
 is_years_cfg = st.sidebar.slider("Tramo In-Sample (mín. 3 años)", 3.0, 8.0, 3.5, 0.5)
-oos_years_cfg = st.sidebar.slider("Bóveda Out-of-Sample Sellada (mín. 2 años)", 2.0, 5.0, 2.0, 0.5)
+oos_years_cfg = st.sidebar.slider("Caja Fuerte Out-of-Sample Sellada (mín. 2 años)", 2.0, 5.0, 2.0, 0.5)
 years = round(is_years_cfg + oos_years_cfg, 1)
 min_years = st.sidebar.slider("Mínimo años totales requeridos", 5.0, 8.0, 5.0, 0.5)
 strict_min = st.sidebar.checkbox("Exigir mínimo estricto (IS >= 3a + OOS >= 2a)", value=True)
@@ -452,29 +453,19 @@ with st.sidebar.container():
         strategy_kwargs["sma_trend_period"] = st.sidebar.number_input("SMA Tendencia", 50, 300, 200, 1, key="connors_sma_trend")
         strategy_kwargs["sma_exit_period"] = st.sidebar.number_input("SMA Salida", 2, 20, 5, 1, key="connors_sma_exit")
     elif strategy_name == "Personalizada (Escribir regla)":
-        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia Custom", value="Cruce Dorado SMA 50/200", key="custom_name_input")
-        plantilla_6 = (
-            "Entrada: Comprar cuando media movil de 50 cruce arriba de media de 200.\n"
-            "Salida: Cerrar cuando media movil de 50 cruce abajo de 200.\n"
-            "Capital: 10000 USD.\n"
-            "Apalancamiento: 1x.\n"
-            "Stop Loss: 3% desde entrada.\n"
-            "Take Profit: 6% (ratio 2:1)."
-        )
-        if st.sidebar.button("📋 Cargar Plantilla de 6 Pilares (Entrada, Salida, Capital, Apalancamiento, SL y TP)", key="btn_load_6pillars"):
-            st.session_state["custom_rule_input"] = plantilla_6
+        custom_strategy_name = st.sidebar.text_input("Nombre de la Estrategia Custom", value="Mi Estrategia", key="custom_name_input")
         custom_rule_text = st.sidebar.text_area(
-            "Regla en Lenguaje Natural (6 Pilares)",
-            value=plantilla_6,
-            height=165,
+            "Escribe tus reglas en lenguaje simple",
+            value="",
+            placeholder="Ej. Entrada: comprar cuando media de 50 cruce arriba de media de 200. Salida: cuando media de 50 cruce abajo de 200. Stop Loss: 3%. Take Profit: 6%.",
+            height=130,
             key="custom_rule_input",
-            help="Describe en español normal: Entrada, Salida, Capital, Apalancamiento, Stop Loss (%) y Take Profit (%)."
+            help="Escribe tus reglas en lenguaje simple (Entrada, Salida, SL, TP). Deja los contadores inferiores en 0 si no deseas filtros extra."
         )
-        st.sidebar.caption("💡 **Guía de Bayes:** Un algoritmo necesita reglas objetivas (Entrada, Salida, Capital, Apalancamiento, SL y TP) para medir si tienes ventaja real sin emociones.")
         strategy_kwargs["rule_text"] = custom_rule_text
         strategy_kwargs["custom_name"] = custom_strategy_name
         strategy_kwargs["rsi_thresh"] = st.sidebar.number_input("RSI Threshold Custom (0 = Desactivado)", min_value=0.0, max_value=50.0, value=0.0, step=1.0, key="custom_rsi_thresh")
-        strategy_kwargs["rsi_period"] = st.sidebar.number_input("RSI Period Custom (0 = Desactivado)", min_value=0, max_value=30, value=14, step=1, key="custom_rsi_period")
+        strategy_kwargs["rsi_period"] = st.sidebar.number_input("RSI Period Custom (0 = Desactivado)", min_value=0, max_value=30, value=0, step=1, key="custom_rsi_period")
         strategy_kwargs["sma_trend"] = st.sidebar.number_input("SMA Tendencia Custom (0 = Desactivado)", min_value=0, max_value=300, value=0, step=1, key="custom_sma_trend")
         strategy_kwargs["sma_exit"] = st.sidebar.number_input("SMA Salida Custom (0 = Desactivado)", min_value=0, max_value=50, value=0, step=1, key="custom_sma_exit")
     else:
@@ -783,7 +774,7 @@ def process_csv_trades(data_input, broker_display_name, account_capital, broker_
     }
 
 
-tab1, tab2 = st.tabs(["🔬 Laboratorio de Reglas y Backtest", "📂 Auditar CSV Externo (TradingView / MT5)"])
+tab1, tab_aed, tab2 = st.tabs(["🧪 1. Auditar mi Estrategia (IS + Caja Fuerte OOS)", "🔬 2. Exploración de Datos (AED) y Creación Desde Cero", "📂 3. Auditar CSV Externo (TradingView / MT5 / Minutos)"])
 
 with tab1:
     st.title("🧪 QuantLab Institutional – Probador de Estrategias No-Code")
@@ -843,7 +834,14 @@ with tab1:
         """)
 
     if not run_audit:
-        st.info("Configure los parámetros en la barra lateral y pulse **EJECUTAR AUDITORÍA INSTITUCIONAL**.")
+        render_dog_guide(
+            "guia_inicio",
+            "¡Hola! Soy Bayes, tu Guía Sistemático",
+            "Paso 1: En la barra izquierda elige la Clase de Activo, la Temporalidad y el Activo.\n"
+            "Paso 2: Selecciona 'Personalizada (Escribir regla)', escribe tus reglas en lenguaje simple (dejando los contadores en 0), configura Bróker, Capital, Riesgo y Costos.\n"
+            "Paso 3: Pulsa EJECUTAR AUDITORÍA INSTITUCIONAL para evaluar tus reglas en In-Sample, Caja Fuerte OOS, Test del Mono, Monte Carlo y Walk-Forward."
+        )
+        st.info("👈 Configura tus parámetros en la barra izquierda y pulsa **EJECUTAR AUDITORÍA INSTITUCIONAL**.")
     else:
             with st.spinner(f"Descargando y normalizando {symbol} ({asset_class} {timeframe})..."):
                 try:
@@ -872,66 +870,25 @@ with tab1:
             render_dog_guide(
                 "guia_inicio",
                 "¡Hola! Soy Bayes, tu Guía Sistemático",
-                "Escribe tu regla en español normal en la barra lateral (sin filtros ocultos) o sube tu CSV. Yo vigilaré que no haya sobreajuste antes de abrir la Bóveda OOS."
+                "Escribe tu regla en español normal en la barra lateral (sin filtros ocultos) o sube tu CSV. Yo vigilaré que no haya sobreajuste antes de abrir la Caja Fuerte OOS."
             )
-            # --- LABORATORIO CIENTIFICO INTEGRADO (AED IN-SAMPLE · BOVEDA OOS · ANTI LOOK-AHEAD · MESETA) ---
+            # --- PARTICION CAJA FUERTE OUT-OF-SAMPLE PARA LA ESTRATEGIA DEL USUARIO ---
             boveda_info = particionar_boveda_oos(df, ratio_is=0.70)
-            aed_res = ejecutar_aed_insample(boveda_info["df_is"], asset_class=asset_class)
             la_res = auditar_lookahead_recursivo(boveda_info["df_is"])
-            zr_res = evaluar_zonas_robustas(boveda_info["df_is"], friction_bps=_resolve_friction_bps(asset_class))
 
-            with st.expander("🔭 Radiografía Previa del Activo (AED In-Sample) & Bóveda OOS Sellada", expanded=True):
-                st.caption("Diagnóstico previo sobre el 70% inicial (In-Sample) para verificar si la lógica de tu estrategia encaja con la naturaleza del activo antes de abrir el 30% Out-of-Sample.")
-                b1, b2, b3, b4 = st.columns(4)
-                b1.metric("Tramo In-Sample (70%)", f"{boveda_info['barras_is']} barras", f"Hasta {boveda_info['fecha_corte']}")
-                b2.metric("Bóveda OOS (30%)", f"{boveda_info['barras_oos']} barras", "🔒 Sellada" if not st.session_state.get("boveda_oos_abierta") else "🔓 Abierta")
+            with st.expander("🔐 Caja Fuerte Out-of-Sample & Control Anti Look-Ahead", expanded=True):
+                b1, b2, b3 = st.columns(3)
+                b1.metric("Tramo Entrenamiento IS (70%)", f"{boveda_info['barras_is']} barras", f"Hasta {boveda_info['fecha_corte']}")
+                b2.metric("Caja Fuerte OOS (30%)", f"{boveda_info['barras_oos']} barras", "🔒 Sellada" if not st.session_state.get("boveda_oos_abierta") else "🔓 Abierta")
                 b3.metric("Chequeo Anti Look-Ahead", "OK (0 sesgos)" if la_res["aprobado"] else "ALERTA", f"{la_res['cortes']} cortes verificados")
-                b4.metric("Meseta de Robustez", f"{zr_res['pct_rentable']}% vecinos", "Sólida" if zr_res["es_meseta"] else "Sensible")
 
-                if aed_res.get("valido"):
-                    din_txt = aed_res.get("dinamica_observada") or aed_res.get("diagnostico") or "Análisis exploratorio completado."
-                    st.info(f"{din_txt} (Hurst IS: `{aed_res.get('hurst_is', 'N/A')}` · Autocorr 1d: `{aed_res.get('autocorr_1', 0.0)}` · Volatilidad Anual: `{aed_res.get('volatilidad_anual_pct', 0.0)}%`)")
-                    fa = aed_res.get("ficha_academica", {})
-                    if fa:
-                        with st.expander(f"📑 Ficha de Fundamento Económico — {fa.get('nombre_familia', '')}", expanded=False):
-                            st.markdown(f"- **1. Hipótesis Económica:** {fa.get('hipotesis_economica', '')}")
-                            st.markdown(f"- **2. Fundamento:** {fa.get('fundamento', '')} *(Ref: {fa.get('referencia', '')})*")
-                            st.markdown(f"- **3. Persistencia del Fundamento:** {fa.get('persistencia', '')}")
-                            st.markdown(f"- **4. Condición de Apagado:** {fa.get('condicion_apagado', '')}")
-                            st.markdown(f"- **🧭 Camino a Explorar:** {fa.get('camino_exploracion', '')}")
-
-                sub_aed, sub_zr, sub_oos = st.tabs([
-                    "📊 Física del Precio (AED Neutral IS)",
-                    "🏔️ Rejilla de Zonas Robustas",
-                    "🔐 Bóveda Out-of-Sample (Ciega)"
-                ])
-
-                with sub_aed:
-                    if aed_res.get("valido"):
-                        if "tabla_horizontes" in aed_res and aed_res["tabla_horizontes"] is not None:
-                            st.markdown("**Retornos, Probabilidad Alcista y Autocorrelación por Horizonte (Solo In-Sample)**")
-                            st.dataframe(aed_res["tabla_horizontes"], use_container_width=True)
-                        elif "tabla_ibs" in aed_res and not aed_res["tabla_ibs"].empty:
-                            st.dataframe(aed_res["tabla_ibs"], use_container_width=True)
-
-                with sub_zr:
-                    st.markdown(f"**Estabilidad Paramétrica:** {zr_res['veredicto']} (PF medio vecinos: `{zr_res['pf_medio']}`)")
-                    st.dataframe(zr_res["tabla"], use_container_width=True, height=200)
-
-                with sub_oos:
-                    if not st.session_state.get("boveda_oos_abierta", False):
-                        st.warning(f"🔒 Bóveda OOS sellada (SHA-256: `{boveda_info['hash_oos'][:16]}...`). Revisa primero los resultados In-Sample y la auditoría forense inferior antes de abrir los datos ciegos.")
-                        if st.button("🔓 Autorizar Apertura de Bóveda Out-of-Sample", key="btn_abrir_oos_tab1"):
-                            st.session_state["boveda_oos_abierta"] = True
-                            st.rerun()
-                    else:
-                        st.success("🔓 Bóveda Out-of-Sample abierta bajo autorización explícita del usuario.")
-                        oos_aed = ejecutar_aed_insample(boveda_info["df_oos"], asset_class=asset_class)
-                        if oos_aed.get("valido"):
-                            oa1, oa2, oa3 = st.columns(3)
-                            oa1.metric("Barras Ciegas OOS", f"{oos_aed['barras_is']}")
-                            oa2.metric("Autocorrelación OOS", f"{oos_aed['autocorr_1']}")
-                            oa3.metric("Volatilidad Anual OOS", f"{oos_aed['volatilidad_anual_pct']}%")
+                if not st.session_state.get("boveda_oos_abierta", False):
+                    st.caption(f"🔒 Caja Fuerte OOS sellada (SHA-256: `{boveda_info['hash_oos'][:16]}...`). Revisa primero los resultados de tu estrategia en In-Sample antes de abrir los datos ciegos.")
+                    if st.button("🔓 Autorizar Apertura de Caja Fuerte Out-of-Sample", key="btn_abrir_oos_tab1"):
+                        st.session_state["boveda_oos_abierta"] = True
+                        st.rerun()
+                else:
+                    st.success("🔓 Caja Fuerte Out-of-Sample abierta bajo autorización explícita del usuario.")
 
             # Aislamiento estricto: la auditoria principal corre SOLO sobre el tramo In-Sample (Boveda OOS sellada)
             from dataclasses import replace as _dc_replace
@@ -1019,10 +976,10 @@ with tab1:
 
             # Curva de Equidad Visual Comparativa (In-Sample vs Boveda OOS Sellada)
             if 'bt_diag' in locals() and len(bt_diag.equity_curve) > 5:
-                with st.expander("📈 Curva de Equidad & Drawdown Underwater (In-Sample vs. Bóveda OOS)", expanded=True):
+                with st.expander("📈 Curva de Equidad & Drawdown Underwater (In-Sample vs. Caja Fuerte OOS)", expanded=True):
                     corte_str = str(boveda_info["fecha_corte"])
                     if not st.session_state.get("boveda_oos_abierta", False):
-                        st.caption(f"Mostrando exclusivamente el tramo **In-Sample** (hasta `{corte_str}`). La **Bóveda OOS** ({boveda_info['barras_oos']} barras) permanece oculta y sellada hasta que autorices su apertura.")
+                        st.caption(f"Mostrando exclusivamente el tramo **In-Sample** (hasta `{corte_str}`). La **Caja Fuerte OOS** ({boveda_info['barras_oos']} barras) permanece oculta y sellada hasta que autorices su apertura.")
                         chart_df = pd.DataFrame({
                             "Equidad In-Sample (Base 1.0)": bt_diag.equity_curve / float(bt_diag.equity_curve.iloc[0]),
                         })
@@ -1034,7 +991,7 @@ with tab1:
                         is_mask = idx_naive <= _corte_is_naive
                         chart_df = pd.DataFrame({
                             "Tramo In-Sample": eq_full_norm.where(is_mask),
-                            "Bóveda Out-of-Sample (Ciega)": eq_full_norm.where(~is_mask),
+                            "Caja Fuerte Out-of-Sample (Ciega)": eq_full_norm.where(~is_mask),
                         })
                         st.line_chart(chart_df, use_container_width=True)
                         # Metricas reales fuera de muestra (OOS)
@@ -1069,7 +1026,7 @@ with tab1:
                 render_dog_guide(
                     "veredicto",
                     "¡Músculo estadístico comprobado!",
-                    "Tu estrategia superó los filtros forenses en In-Sample. Ya puedes revisar su estabilidad y autorizar la apertura de la Bóveda OOS ciega."
+                    "Tu estrategia superó los filtros forenses en In-Sample. Ya puedes revisar su estabilidad y autorizar la apertura de la Caja Fuerte OOS ciega."
                 )
 
             # Extracción segura de Profit Factor (pf) con cálculo de respaldo si no está presente
@@ -1379,6 +1336,132 @@ with tab1:
             st.markdown("---")
             st.caption("QuantLab Institutional – Auditoría Cuantitativa Forense | Basado en Pardo (2008), López de Prado (2014, 2018), Aronson (2006), Grossman & Zhou (1993)")
 
+
+
+with tab_aed:
+    st.subheader("🔬 Exploración de Datos (AED) y Creación de Estrategias Desde Cero")
+    st.markdown(
+        "Si la estrategia que trajiste no superó la auditoría o quieres construir una desde cero, "
+        "explora primero la física pura del activo en **In-Sample**, sigue la directriz de familia académica, "
+        "valida tus reglas en **IS** y solo si aprueba abre la **Caja Fuerte OOS** para pasar a **MetaTrader 5**."
+    )
+
+    col_e1, col_e2, col_e3 = st.columns(3)
+    with col_e1:
+        aed_years = st.slider("Años de historial a explorar", min_value=5, max_value=15, value=int(years), key="aed_years_slider")
+    with col_e2:
+        aed_ratio_is = st.slider("Proporción Entrenamiento IS (%)", min_value=60, max_value=80, value=70, step=5, key="aed_ratio_is_slider") / 100.0
+    with col_e3:
+        st.markdown("<br>", unsafe_allow_html=True)
+        run_aed_explore = st.button("🔭 1. Analizar Física del Activo (Solo IS)", type="primary", use_container_width=True, key="btn_run_aed_explore")
+
+    if run_aed_explore or st.session_state.get("aed_exploracion_activa"):
+        st.session_state["aed_exploracion_activa"] = True
+        with st.spinner(f"Analizando serie In-Sample de {symbol} ({asset_class} {timeframe})..."):
+            ing_aed = load_market_data(
+                asset_class=asset_class,
+                symbol=symbol,
+                timeframe=timeframe,
+                years=aed_years,
+                min_years=5,
+                strict_min_years=False,
+            )
+            df_aed_full = ing_aed.df.copy()
+            bov_aed = particionar_boveda_oos(df_aed_full, ratio_is=aed_ratio_is)
+            aed_info = ejecutar_aed_insample(bov_aed["df_is"], asset_class=asset_class)
+
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Tramo Exploración IS", f"{bov_aed['barras_is']} velas", f"Hasta {bov_aed['fecha_corte']}")
+        m2.metric("Caja Fuerte OOS Reservada", f"{bov_aed['barras_oos']} velas", "🔒 Sellada hasta aprobar IS")
+        m3.metric("Hurst / Volatilidad IS", f"H={aed_info.get('hurst_is', 'N/A')}", f"Vol {aed_info.get('volatilidad_anual_pct', 0.0)}%")
+
+        if aed_info.get("valido"):
+            st.info(aed_info.get("dinamica_observada", ""))
+            fa_aed = aed_info.get("ficha_academica", {})
+            if fa_aed:
+                with st.container(border=True):
+                    st.markdown(f"### 🧭 Directriz Recomendada: {fa_aed.get('nombre_familia', '')}")
+                    st.markdown(f"- **1. Hipótesis Económica:** {fa_aed.get('hipotesis_economica', '')}")
+                    st.markdown(f"- **2. Fundamento Académico:** {fa_aed.get('fundamento', '')} *(Ref: {fa_aed.get('referencia', '')})*")
+                    st.markdown(f"- **3. Persistencia:** {fa_aed.get('persistencia', '')}")
+                    st.markdown(f"- **4. Condición de Apagado:** {fa_aed.get('condicion_apagado', '')}")
+                    st.success(f"**Ejemplo de Regla Plausible para Probar:** `{fa_aed.get('camino_exploracion', '')}`")
+            if "tabla_horizontes" in aed_info and aed_info["tabla_horizontes"] is not None:
+                st.dataframe(aed_info["tabla_horizontes"], use_container_width=True)
+
+        st.markdown("---")
+        st.markdown("### 🧪 Fase 2: Construye y Valida tus Reglas en In-Sample")
+        regla_aed_txt = st.text_area(
+            "Escribe las reglas basadas en la directriz anterior (en lenguaje simple):",
+            placeholder="Ej. Entrada: ruptura de 20. Salida: salir en 5 barras. Stop Loss: 2%. Take Profit: 4%.",
+            height=110,
+            key="regla_aed_builder"
+        )
+        if st.button("▶️ 2. Validar Reglas en In-Sample (Fase 1)", key="btn_val_is_aed"):
+            if not regla_aed_txt.strip():
+                st.warning("Escribe una regla antes de validar.")
+            else:
+                try:
+                    idx_n = df_aed_full.index.tz_localize(None) if getattr(df_aed_full.index, "tz", None) is not None else df_aed_full.index
+                    corte_n = pd.Timestamp(bov_aed["df_is"].index[-1]).tz_localize(None) if getattr(pd.Timestamp(bov_aed["df_is"].index[-1]), "tz", None) is not None else pd.Timestamp(bov_aed["df_is"].index[-1])
+                    df_is_sub = df_aed_full.loc[idx_n <= corte_n]
+                    bt_is_aed = custom_rule_strategy(df_is_sub, rule_text=regla_aed_txt, slippage_bps=ing_aed.slippage_bps, commission_bps=ing_aed.commission_bps)
+                    r_is = bt_is_aed.net_returns.dropna()
+                    gan_is = float(r_is[r_is > 0].sum())
+                    per_is = float(-r_is[r_is < 0].sum())
+                    pf_is = gan_is / per_is if per_is > 0 else 0.0
+                    eq_is = bt_is_aed.equity_curve
+                    dd_is = abs(float(((eq_is / eq_is.cummax()) - 1.0).min() * 100.0))
+                    aprobado_is = (pf_is > 1.05 and dd_is < 35.0)
+                    st.session_state["aed_phase1_res"] = {
+                        "aprobado": aprobado_is,
+                        "pf_is": pf_is,
+                        "dd_is": dd_is,
+                        "regla": regla_aed_txt,
+                    }
+                except Exception as ex_is:
+                    st.error(f"⚠️ Error al evaluar regla en IS: {ex_is}")
+
+        p1_aed = st.session_state.get("aed_phase1_res")
+        if p1_aed:
+            c_is1, c_is2, c_is3 = st.columns(3)
+            c_is1.metric("Profit Factor IS", f"{p1_aed['pf_is']:.2f}")
+            c_is2.metric("Max Drawdown IS", f"{p1_aed['dd_is']:.1f}%")
+            c_is3.metric("Estado Fase 1 (IS)", "✅ APROBADA" if p1_aed["aprobado"] else "🔴 DESCARTADA")
+
+            if not p1_aed["aprobado"]:
+                st.warning("Esta regla no superó los mínimos de In-Sample (PF > 1.05 y MaxDD < 35%). Modifica tu hipótesis arriba y vuelve a probar en IS sin abrir la Caja Fuerte OOS.")
+            else:
+                st.success("✅ ¡Fase 1 (In-Sample) aprobada! Ahora puedes abrir la **Caja Fuerte Out-of-Sample** para verificar si sobrevive fuera de muestra.")
+                if st.button("🔓 3. Abrir Caja Fuerte OOS y Validar Fase 2", key="btn_open_oos_aed"):
+                    idx_n = df_aed_full.index.tz_localize(None) if getattr(df_aed_full.index, "tz", None) is not None else df_aed_full.index
+                    corte_n = pd.Timestamp(bov_aed["df_is"].index[-1]).tz_localize(None) if getattr(pd.Timestamp(bov_aed["df_is"].index[-1]), "tz", None) is not None else pd.Timestamp(bov_aed["df_is"].index[-1])
+                    df_oos_sub = df_aed_full.loc[idx_n > corte_n]
+                    bt_oos_aed = custom_rule_strategy(df_oos_sub, rule_text=p1_aed["regla"], slippage_bps=ing_aed.slippage_bps, commission_bps=ing_aed.commission_bps)
+                    r_oos = bt_oos_aed.net_returns.dropna()
+                    gan_o = float(r_oos[r_oos > 0].sum())
+                    per_o = float(-r_oos[r_oos < 0].sum())
+                    pf_oos = gan_o / per_o if per_o > 0 else 0.0
+                    eq_oos = bt_oos_aed.equity_curve
+                    dd_oos = abs(float(((eq_oos / eq_oos.cummax()) - 1.0).min() * 100.0))
+                    aprobado_oos = (pf_oos > 1.05 and dd_oos < 35.0)
+                    st.session_state["aed_phase2_res"] = {
+                        "aprobado": aprobado_oos,
+                        "pf_oos": pf_oos,
+                        "dd_oos": dd_oos,
+                        "regla": p1_aed["regla"],
+                    }
+
+        p2_aed = st.session_state.get("aed_phase2_res")
+        if p2_aed:
+            co1, co2, co3 = st.columns(3)
+            co1.metric("Profit Factor OOS (Ciego)", f"{p2_aed['pf_oos']:.2f}")
+            co2.metric("Max Drawdown OOS", f"{p2_aed['dd_oos']:.1f}%")
+            co3.metric("Estado Fase 2 (Caja Fuerte OOS)", "✅ APROBADA" if p2_aed["aprobado"] else "🔴 DESCARTADA")
+            if not p2_aed["aprobado"]:
+                st.error("🔴 Estrategia descartada en Caja Fuerte OOS: no mantuvo ventaja fuera de muestra. Puedes seguir explorando nuevas reglas por tu cuenta.")
+            else:
+                st.success("🏆 ¡Estrategia validada en ambas fases (IS + Caja Fuerte OOS)! Ya puedes exportarla y compaginarla con MetaTrader 5 en la pestaña 1.")
 
 
 with tab2:
