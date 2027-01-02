@@ -868,7 +868,7 @@ with tab1:
                     f"**Proveedor:** `{ingestion.provider_used}` · "
                     f"**Velas cerradas:** `{ingestion.rows:,}` · "
                     f"**Rango temporal:** `{ingestion.span_years:.2f} años` · "
-                    f"**Requisito ≥ 5 años:** {'\u2705 VERIFICADO' if ingestion.is_min_span_valid else '\u26A0\uFE0F INSUFICIENTE'}"
+                    f"**Requisito ≥ 5 años:** {('✅ VERIFICADO' if ingestion.is_min_span_valid else '⚠️ INSUFICIENTE')}"
                 )
                 st.caption(f"UTC: {ingestion.start_utc} → {ingestion.end_utc} | Costos: {ingestion.commission_bps:.1f} bps comm + {ingestion.slippage_bps:.1f} bps slip")
 
